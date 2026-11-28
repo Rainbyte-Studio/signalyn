@@ -279,7 +279,7 @@ export const AnalyticsView: React.FC = () => {
 
   const handleOpenDiagnostics = () => {
     window.location.hash = '#system-diagnostics:operations';
-    setActiveTab('settings');
+    setActiveTab('system-diagnostics');
   };
 
   const totalAnalyzedArticles = data?.metrics?.totalArticlesAnalyzed ?? '—';

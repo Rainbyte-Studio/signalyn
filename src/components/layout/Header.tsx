@@ -107,6 +107,8 @@ export const Header: React.FC<{
         return 'Sources Manager';
       case 'reviews':
         return 'Entity Reviews & Canonical Promotion';
+      case 'system-diagnostics':
+        return 'System Diagnostics';
       case 'settings':
         return 'System & Intelligence Settings';
       default:
@@ -123,6 +125,15 @@ export const Header: React.FC<{
       window.location.hash = hash;
     }
     setActiveTab('settings');
+    setShowAuthMenu(false);
+    setShowOperationsMenu(false);
+  };
+
+  const handleOpenDiagnostics = (hash: string = '#system-diagnostics') => {
+    if (typeof window !== 'undefined') {
+      window.location.hash = hash;
+    }
+    setActiveTab('system-diagnostics');
     setShowAuthMenu(false);
     setShowOperationsMenu(false);
   };
@@ -186,7 +197,7 @@ export const Header: React.FC<{
           canManage ? (
             <button
               type="button"
-              onClick={() => handleOpenSettings('#system-diagnostics:operations')}
+              onClick={() => handleOpenDiagnostics('#system-diagnostics:operations')}
               className={`inline-flex items-center gap-1.5 px-2.5 ${DESIGN_TOKENS.header.controlHeight} rounded-lg bg-amber-950/40 hover:bg-amber-950/70 border border-amber-500/40 text-[11px] font-mono text-amber-300 transition whitespace-nowrap shrink-0 cursor-pointer`}
               title={`${errorSourcesCount} feed source(s) reported collection errors. Click to inspect in System Diagnostics.`}
               aria-label={`${errorSourcesCount} Source Warnings. Open System Diagnostics.`}
@@ -303,7 +314,7 @@ export const Header: React.FC<{
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => handleOpenSettings('#system-diagnostics')}
+                  onClick={() => handleOpenDiagnostics('#system-diagnostics')}
                   className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-slate-800/90 transition cursor-pointer"
                 >
                   <Activity className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
@@ -439,7 +450,7 @@ export const Header: React.FC<{
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => handleOpenSettings('#system-diagnostics')}
+                    onClick={() => handleOpenDiagnostics('#system-diagnostics')}
                     className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs text-emerald-300 hover:text-emerald-200 hover:bg-emerald-950/30 rounded-lg transition cursor-pointer"
                   >
                     <span>System Diagnostics</span>

@@ -414,10 +414,10 @@ export const Sidebar: React.FC<{ isMobileOpen?: boolean; onCloseMobile?: () => v
                     if (typeof window !== 'undefined') {
                       window.location.hash = '#system-diagnostics';
                     }
-                    handleSelectTab('settings');
+                    handleSelectTab('system-diagnostics');
                   }}
                   className="w-full flex items-center justify-between pt-1.5 border-t border-slate-800/60 text-[10px] font-mono text-indigo-400 hover:text-indigo-300 transition cursor-pointer"
-                  title="Open Unified System Diagnostics in Settings"
+                  title="Open System Diagnostics workspace"
                 >
                   <span>System Diagnostics</span>
                   <span className="text-[9px] text-slate-400">Open &rarr;</span>

@@ -1,7 +1,13 @@
 import { NavigationTab } from '../types';
 
-export type SettingsSection = 'general' | 'retail-sources' | 'backfill' | 'system-diagnostics';
-export type DiagnosticsSubTab = 'overview' | 'retail' | 'service' | 'voc' | 'operations' | 'production-safety';
+export type SettingsSection = 'general' | 'retail-sources' | 'backfill';
+export type DiagnosticsSubTab =
+  | 'overview'
+  | 'retail'
+  | 'service'
+  | 'voc'
+  | 'operations'
+  | 'production-safety';
 
 export const VALID_NAVIGATION_TABS: readonly NavigationTab[] = [
   'overview',
@@ -19,6 +25,7 @@ export const VALID_NAVIGATION_TABS: readonly NavigationTab[] = [
   'backfill',
   'sources',
   'reviews',
+  'system-diagnostics',
   'settings',
 ] as const;
 
@@ -26,7 +33,6 @@ export const VALID_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   'general',
   'retail-sources',
   'backfill',
-  'system-diagnostics',
 ] as const;
 
 export const VALID_DIAGNOSTICS_SUB_TABS: readonly DiagnosticsSubTab[] = [
@@ -47,16 +53,29 @@ export interface ResolvedNavigationState {
 }
 
 /**
- * Checks whether a raw hash specifically targets a Settings section or sub-tab.
+ * Checks whether a raw hash specifically targets the dedicated System Diagnostics workspace.
+ */
+export function isDiagnosticsHash(rawHash: string): boolean {
+  const clean = (rawHash || '').replace(/^#\/?/, '').trim().toLowerCase();
+  if (!clean) return false;
+  return (
+    clean.startsWith('system-diagnostics') ||
+    clean.startsWith('settings:system-diagnostics') ||
+    clean.startsWith('settings/system-diagnostics')
+  );
+}
+
+/**
+ * Checks whether a raw hash specifically targets a Settings section.
  */
 export function isSettingsHash(rawHash: string, currentActiveTab?: NavigationTab): boolean {
   const clean = (rawHash || '').replace(/^#\/?/, '').trim().toLowerCase();
   if (!clean) return false;
+  if (isDiagnosticsHash(clean)) return false;
   if (
     clean === 'settings' ||
     clean === 'general' ||
     clean === 'retail-sources' ||
-    clean.startsWith('system-diagnostics') ||
     clean.startsWith('settings:') ||
     clean.startsWith('settings/')
   ) {
@@ -71,6 +90,8 @@ export function isSettingsHash(rawHash: string, currentActiveTab?: NavigationTab
 /**
  * Parses a URL hash (e.g. `#retail-sources`, `#system-diagnostics:retail`, `#overview`, `#analytics`)
  * into a deterministic ResolvedNavigationState.
+ * Legacy `#settings:system-diagnostics[:sub]` hashes seamlessly resolve to the dedicated
+ * `system-diagnostics` workspace to preserve deep links and bookmarks.
  * Unknown or empty hashes resolve safely to `overview` (`#overview`).
  */
 export function parseNavigationHash(
@@ -90,7 +111,28 @@ export function parseNavigationHash(
     };
   }
 
-  // 1. Explicit Settings sub-routes: #general, #retail-sources, #system-diagnostics[:sub], #settings[:section]
+  // 1. Dedicated System Diagnostics workspace (including legacy #settings:system-diagnostics[:sub] deep links)
+  if (isDiagnosticsHash(clean)) {
+    const normalizedDiag = clean.replace(/^settings[:/]/, '');
+    const parts = normalizedDiag.split(/[:/]/);
+    const subCandidate = parts[1] as DiagnosticsSubTab | undefined;
+    const validSub: DiagnosticsSubTab =
+      subCandidate && (VALID_DIAGNOSTICS_SUB_TABS as readonly string[]).includes(subCandidate)
+        ? subCandidate
+        : 'overview';
+    const canonicalHash =
+      validSub === 'overview' ? '#system-diagnostics' : `#system-diagnostics:${validSub}`;
+
+    return {
+      activeTab: 'system-diagnostics',
+      settingsSection: 'general',
+      diagnosticsSubTab: validSub,
+      canonicalHash,
+      isUnknownFallback: false,
+    };
+  }
+
+  // 2. Explicit Settings sub-routes: #general, #retail-sources, #settings[:section]
   if (clean === 'general' || clean === 'settings' || clean === 'settings:general' || clean === 'settings/general') {
     return {
       activeTab: 'settings',
@@ -141,32 +183,7 @@ export function parseNavigationHash(
     };
   }
 
-  if (
-    clean.startsWith('system-diagnostics') ||
-    clean.startsWith('settings:system-diagnostics') ||
-    clean.startsWith('settings/system-diagnostics')
-  ) {
-    const normalizedDiag = clean
-      .replace(/^settings[:/]/, '');
-    const parts = normalizedDiag.split(':');
-    const subCandidate = parts[1] as DiagnosticsSubTab | undefined;
-    const validSub: DiagnosticsSubTab =
-      subCandidate && (VALID_DIAGNOSTICS_SUB_TABS as readonly string[]).includes(subCandidate)
-        ? subCandidate
-        : 'overview';
-    const canonicalHash =
-      validSub === 'overview' ? '#system-diagnostics' : `#system-diagnostics:${validSub}`;
-
-    return {
-      activeTab: 'settings',
-      settingsSection: 'system-diagnostics',
-      diagnosticsSubTab: validSub,
-      canonicalHash,
-      isUnknownFallback: false,
-    };
-  }
-
-  // 2. Standard top-level NavigationTab routes
+  // 3. Standard top-level NavigationTab routes
   if ((VALID_NAVIGATION_TABS as readonly string[]).includes(clean)) {
     const tab = clean as NavigationTab;
     return {
@@ -178,7 +195,7 @@ export function parseNavigationHash(
     };
   }
 
-  // 3. Unknown or malformed hash -> safe fallback to Overview
+  // 4. Unknown or malformed hash -> safe fallback to Overview
   return {
     activeTab: 'overview',
     settingsSection: 'general',
@@ -189,7 +206,7 @@ export function parseNavigationHash(
 }
 
 /**
- * Computes the canonical URL hash for a target NavigationTab and optional Settings sub-state.
+ * Computes the canonical URL hash for a target NavigationTab and optional Settings or Diagnostics sub-state.
  */
 export function buildNavigationHash(
   tab: NavigationTab,
@@ -198,15 +215,30 @@ export function buildNavigationHash(
     settingsSection?: SettingsSection;
     diagnosticsSubTab?: DiagnosticsSubTab;
     preserveExistingSettingsHash?: boolean;
+    preserveExistingDiagnosticsHash?: boolean;
   }
 ): string {
+  if (tab === 'system-diagnostics') {
+    if (options?.diagnosticsSubTab) {
+      return options.diagnosticsSubTab === 'overview'
+        ? '#system-diagnostics'
+        : `#system-diagnostics:${options.diagnosticsSubTab}`;
+    }
+    if (options?.preserveExistingDiagnosticsHash && options.currentHash) {
+      const parsedCurrent = parseNavigationHash(options.currentHash, {
+        currentActiveTab: 'system-diagnostics',
+      });
+      if (parsedCurrent.activeTab === 'system-diagnostics' && !parsedCurrent.isUnknownFallback) {
+        return parsedCurrent.canonicalHash;
+      }
+    }
+    return '#system-diagnostics';
+  }
+
   if (tab !== 'settings') {
     return `#${tab}`;
   }
 
-  // If navigating to 'settings' and the current hash is already a specific Settings hash
-  // (e.g., Header/Sidebar set `#system-diagnostics` right before calling `setActiveTab('settings')`),
-  // preserve that specific Settings hash.
   if (options?.preserveExistingSettingsHash && options.currentHash) {
     const parsedCurrent = parseNavigationHash(options.currentHash, { currentActiveTab: 'settings' });
     if (parsedCurrent.activeTab === 'settings' && !parsedCurrent.isUnknownFallback) {
@@ -217,16 +249,12 @@ export function buildNavigationHash(
   const section = options?.settingsSection || 'general';
   if (section === 'retail-sources') return '#retail-sources';
   if (section === 'backfill') return '#backfill';
-  if (section === 'system-diagnostics') {
-    const sub = options?.diagnosticsSubTab || 'overview';
-    return sub === 'overview' ? '#system-diagnostics' : `#system-diagnostics:${sub}`;
-  }
   return '#general';
 }
 
 /**
  * Pure, testable browser history simulator for deterministic verification of
- * multi-step navigation, deep links, Settings sub-tabs, and Browser Back/Forward.
+ * multi-step navigation, deep links, Settings sub-tabs, System Diagnostics sub-sections, and Browser Back/Forward.
  */
 export class NavigationHistoryController {
   private entries: Array<{ hash: string; state: { activeTab: NavigationTab } }> = [];
@@ -258,6 +286,7 @@ export class NavigationHistoryController {
     const nextHash = buildNavigationHash(tab, {
       currentHash,
       preserveExistingSettingsHash: false,
+      preserveExistingDiagnosticsHash: false,
     });
     const nextState = parseNavigationHash(nextHash, {
       currentActiveTab: tab,
@@ -276,14 +305,45 @@ export class NavigationHistoryController {
     return this.currentState;
   }
 
-  public navigateToSettingsSection(
-    section: SettingsSection,
+  public navigateToDiagnosticsSection(
     diagnosticsSubTab: DiagnosticsSubTab = 'overview'
   ): ResolvedNavigationState {
     const currentHash = this.entries[this.index].hash;
+    const nextHash = buildNavigationHash('system-diagnostics', {
+      diagnosticsSubTab,
+      preserveExistingDiagnosticsHash: false,
+    });
+    const nextState = parseNavigationHash(nextHash, {
+      currentActiveTab: 'system-diagnostics',
+      historyStateTab: 'system-diagnostics',
+    });
+
+    if (
+      currentHash !== nextState.canonicalHash ||
+      this.currentState.activeTab !== 'system-diagnostics'
+    ) {
+      this.entries = this.entries.slice(0, this.index + 1);
+      this.entries.push({
+        hash: nextState.canonicalHash,
+        state: { activeTab: 'system-diagnostics' },
+      });
+      this.index = this.entries.length - 1;
+    }
+    this.currentState = nextState;
+    return this.currentState;
+  }
+
+  public navigateToSettingsSection(
+    section: SettingsSection | 'system-diagnostics',
+    diagnosticsSubTab: DiagnosticsSubTab = 'overview'
+  ): ResolvedNavigationState {
+    if (section === 'system-diagnostics') {
+      return this.navigateToDiagnosticsSection(diagnosticsSubTab);
+    }
+
+    const currentHash = this.entries[this.index].hash;
     const nextHash = buildNavigationHash('settings', {
       settingsSection: section,
-      diagnosticsSubTab,
       preserveExistingSettingsHash: false,
     });
     const nextState = parseNavigationHash(nextHash, {

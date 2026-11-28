@@ -283,10 +283,10 @@ export const VoiceOfCustomerView: React.FC = () => {
                 size="md"
                 onClick={() => {
                   if (typeof window !== 'undefined') window.location.hash = '#system-diagnostics:voc';
-                  setActiveTab('settings');
+                  setActiveTab('system-diagnostics');
                 }}
                 leftIcon={<FlaskConical className="w-3.5 h-3.5 text-emerald-400" />}
-                title="Open Voice of Customer Storage Telemetry & Classifier Sandbox in Settings"
+                title="Open Voice of Customer Storage Telemetry & Classifier Sandbox"
               >
                 VoC Diagnostics &amp; Sandbox
               </Button>
@@ -506,7 +506,7 @@ export const VoiceOfCustomerView: React.FC = () => {
                       type="button"
                       onClick={() => {
                         if (typeof window !== 'undefined') window.location.hash = '#system-diagnostics:voc';
-                        setActiveTab('settings');
+                        setActiveTab('system-diagnostics');
                       }}
                       className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition cursor-pointer"
                     >

@@ -34,7 +34,7 @@ describe('SIGNALYN UI P1.1 — Functional Sidebar Navigation & Information Archi
     ]);
   });
 
-  it('2. places all 16 existing pages into their exact required functional groups without changing route IDs', () => {
+  it('2. places all 17 pages into their exact required functional groups without changing existing route IDs', () => {
     const groupMap = Object.fromEntries(
       NAVIGATION_GROUPS.map((g) => [g.label, g.items.map((i) => ({ id: i.id, label: i.label }))])
     );
@@ -67,6 +67,7 @@ describe('SIGNALYN UI P1.1 — Functional Sidebar Navigation & Information Archi
 
     expect(groupMap['ADMINISTRATION']).toEqual([
       { id: 'reviews', label: 'Entity Reviews' },
+      { id: 'system-diagnostics', label: 'System Diagnostics' },
       { id: 'settings', label: 'Settings' },
     ]);
   });
@@ -88,6 +89,7 @@ describe('SIGNALYN UI P1.1 — Functional Sidebar Navigation & Information Archi
       ['backfill', 'analytics-data'],
       ['sources', 'analytics-data'],
       ['reviews', 'administration'],
+      ['system-diagnostics', 'administration'],
       ['settings', 'administration'],
     ];
 
@@ -158,15 +160,17 @@ describe('SIGNALYN UI P1.1 — Functional Sidebar Navigation & Information Archi
   it('7. preserves role-based visibility for Admin (canManage=true) vs Guest (canManage=false)', () => {
     const adminGroups = getResolvedNavigationGroups(true, defaultBadgeContext, 'overview');
     const adminItemIds = adminGroups.flatMap((g) => g.items.map((i) => i.id));
-    expect(adminItemIds).toHaveLength(16);
+    expect(adminItemIds).toHaveLength(17);
     expect(adminItemIds).toContain('backfill');
     expect(adminItemIds).toContain('reviews');
+    expect(adminItemIds).toContain('system-diagnostics');
 
     const guestGroups = getResolvedNavigationGroups(false, defaultBadgeContext, 'overview');
     const guestItemIds = guestGroups.flatMap((g) => g.items.map((i) => i.id));
     expect(guestItemIds).toHaveLength(14);
     expect(guestItemIds).not.toContain('backfill');
     expect(guestItemIds).not.toContain('reviews');
+    expect(guestItemIds).not.toContain('system-diagnostics');
     // Settings remains accessible in ADMINISTRATION
     expect(guestItemIds).toContain('settings');
   });

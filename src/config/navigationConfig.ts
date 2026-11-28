@@ -15,6 +15,7 @@ import {
   ShoppingBag,
   ShieldAlert,
   MessageSquareWarning,
+  Activity,
   type LucideIcon,
 } from 'lucide-react';
 import { NavigationTab } from '../types';
@@ -199,6 +200,13 @@ export const NAVIGATION_GROUPS: NavigationGroupDefinition[] = [
         resolveBadge: (ctx) => (ctx.pendingReviewsCount > 0 ? ctx.pendingReviewsCount : undefined),
         resolveHighlight: (ctx) => ctx.pendingReviewsCount > 0,
         isActionAlert: (ctx) => ctx.pendingReviewsCount > 0,
+      },
+      {
+        id: 'system-diagnostics',
+        label: 'System Diagnostics',
+        groupId: 'administration',
+        icon: Activity,
+        requiresManage: true,
       },
       {
         id: 'settings',

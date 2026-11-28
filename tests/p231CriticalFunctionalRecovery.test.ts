@@ -510,12 +510,11 @@ async function runP231CriticalFunctionalRecoveryTests() {
   assert.equal(nav.getState().settingsSection, 'retail-sources');
   assert.equal(nav.getState().urlHash, '#retail-sources');
 
-  nav.navigateToSettingsSection('system-diagnostics', 'service');
-  assert.equal(nav.getState().activeTab, 'settings');
-  assert.equal(nav.getState().settingsSection, 'system-diagnostics');
+  nav.navigateToDiagnosticsSection('service');
+  assert.equal(nav.getState().activeTab, 'system-diagnostics');
   assert.equal(nav.getState().diagnosticsSubTab, 'service');
   assert.equal(nav.getState().urlHash, '#system-diagnostics:service');
-  console.log('✓ F10.2 Settings sub-tab navigation updates URL hash and active sub-tab state.');
+  console.log('✓ F10.2 Settings & dedicated System Diagnostics sub-section navigation updates URL hash and active state.');
 
   // F10 Test 3: Leaving Settings via sidebar removes stale Settings URL state (#retail-sources -> #overview)
   const auditNav = new NavigationHistoryController('#overview');
@@ -601,8 +600,7 @@ async function runP231CriticalFunctionalRecoveryTests() {
   assert.equal(deepLinkRetailSources.getState().settingsSection, 'retail-sources');
 
   const deepLinkDiagRetail = new NavigationHistoryController('#system-diagnostics:retail');
-  assert.equal(deepLinkDiagRetail.getState().activeTab, 'settings');
-  assert.equal(deepLinkDiagRetail.getState().settingsSection, 'system-diagnostics');
+  assert.equal(deepLinkDiagRetail.getState().activeTab, 'system-diagnostics');
   assert.equal(deepLinkDiagRetail.getState().diagnosticsSubTab, 'retail');
 
   const deepLinkAnalytics = new NavigationHistoryController('#analytics');

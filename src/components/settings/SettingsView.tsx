@@ -12,7 +12,6 @@ import {
   Info,
   Loader2,
   Store,
-  Activity,
   AlertTriangle,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
@@ -27,10 +26,6 @@ import {
 import { HistoricalBackfillSettingsCard } from './HistoricalBackfillSettingsCard';
 import { RetailSourcesSettings } from '../retail/RetailSourcesSettings';
 import {
-  SystemDiagnosticsPanel,
-  DiagnosticsSubTab,
-} from './SystemDiagnosticsPanel';
-import {
   AppPage,
   PageHeader,
   Button,
@@ -44,7 +39,6 @@ import {
 
 function parseSettingsHash(hash: string): {
   section: SettingsSection;
-  diagnosticsSubTab: DiagnosticsSubTab;
 } {
   const parsed = parseNavigationHash(hash, {
     currentActiveTab: 'settings',
@@ -52,7 +46,6 @@ function parseSettingsHash(hash: string): {
   });
   return {
     section: parsed.settingsSection,
-    diagnosticsSubTab: parsed.diagnosticsSubTab,
   };
 }
 
@@ -126,16 +119,12 @@ export const SettingsView: React.FC = () => {
     typeof window !== 'undefined' ? window.location.hash : ''
   );
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialParsed.section);
-  const [diagnosticsSubTab, setDiagnosticsSubTab] = useState<DiagnosticsSubTab>(
-    initialParsed.diagnosticsSubTab
-  );
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleLocationSync = () => {
       const parsed = parseSettingsHash(window.location.hash);
       setActiveSection(parsed.section);
-      setDiagnosticsSubTab(parsed.diagnosticsSubTab);
     };
     window.addEventListener('hashchange', handleLocationSync);
     window.addEventListener('popstate', handleLocationSync);
@@ -150,7 +139,6 @@ export const SettingsView: React.FC = () => {
     if (typeof window !== 'undefined') {
       const nextHash = buildNavigationHash('settings', {
         settingsSection: section,
-        diagnosticsSubTab: section === 'system-diagnostics' ? diagnosticsSubTab : 'overview',
         preserveExistingSettingsHash: false,
       });
       if (window.location.hash !== nextHash) {
@@ -165,7 +153,7 @@ export const SettingsView: React.FC = () => {
       {/* Standardized Page Header (Dangerous actions relocated to Advanced / Danger Zone) */}
       <PageHeader
         title="System & Intelligence Settings"
-        description="Configure primary intelligence vantage point, competitor classification sets per category, retail data collection endpoints, and centralized system diagnostics."
+        description="Configure primary intelligence vantage point, competitor classification sets per category, retail data collection endpoints, and historical backfill defaults."
       />
 
       {/* Settings Navigation Tabs */}
@@ -210,30 +198,9 @@ export const SettingsView: React.FC = () => {
             Historical Backfill
           </button>
         )}
-
-        {canManage && (
-          <button
-            type="button"
-            onClick={() => handleNavigateSection('system-diagnostics')}
-            className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-t-lg transition border-b-2 cursor-pointer ${
-              activeSection === 'system-diagnostics'
-                ? 'border-indigo-500 text-indigo-400 bg-slate-900/80 shadow-xs'
-                : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'
-            }`}
-          >
-            <Activity className="w-4 h-4 text-emerald-400" />
-            <span>System Diagnostics</span>
-            <SemanticBadge variant="verified">ADMIN</SemanticBadge>
-          </button>
-        )}
       </div>
 
-      {activeSection === 'system-diagnostics' ? (
-        <SystemDiagnosticsPanel
-          initialSubTab={diagnosticsSubTab}
-          onNavigateSettingsSection={handleNavigateSection}
-        />
-      ) : activeSection === 'retail-sources' ? (
+      {activeSection === 'retail-sources' ? (
         <RetailSourcesSettings />
       ) : activeSection === 'backfill' ? (
         <div className="space-y-6">
@@ -469,29 +436,6 @@ export const SettingsView: React.FC = () => {
               </div>
             </div>
           </div>
-
-          {canManage && (
-            <div className="p-5 bg-slate-900 border border-slate-800 rounded-xl space-y-3 text-xs">
-              <div className="flex items-center justify-between">
-                <h4 className="font-semibold text-slate-200 flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-emerald-400" />
-                  <span>Unified System Diagnostics</span>
-                </h4>
-                <SemanticBadge variant="verified">ADMIN</SemanticBadge>
-              </div>
-              <p className="text-slate-400 text-[11px] leading-relaxed">
-                Inspect database health, retail monitoring verification, service quality checks, and sentiment tools in one centralized view.
-              </p>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => handleNavigateSection('system-diagnostics')}
-                leftIcon={<Activity className="w-3.5 h-3.5 text-emerald-400" />}
-              >
-                Open System Diagnostics
-              </Button>
-            </div>
-          )}
 
           {/* Phase F: Advanced / Danger Zone (Relocated from PageHeader with explicit confirmation) */}
           {canManage && (

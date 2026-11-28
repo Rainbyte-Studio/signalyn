@@ -700,6 +700,7 @@ async function startServer() {
   // -------------------------------------------------------------
   // Admin-only: Read-only inventory of actual Firestore articles and backlog categorization
   app.get('/api/backfill/inventory', requireAdminOrAuthorizedClient, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const inventory = await getBacklogInventory();
       res.json({ success: true, inventory });

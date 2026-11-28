@@ -48,6 +48,8 @@ import {
 import { useApp } from '../../context/AppContext';
 import { auth } from '../../firebase';
 import { getAuthorizedApiHeaders } from '../../services/apiSessionClient';
+import { Button } from '../common/DesignSystem';
+import { CopyableIdentifier } from '../diagnostics/CopyableIdentifier';
 
 interface ProductionDiagnosticsPanelProps {
   onRecomputeCompleted?: () => void;
@@ -568,68 +570,90 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
   }, [evidenceReview]);
 
   return (
-    <div className="p-6 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-6">
-      {/* Header & Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <Database className="w-5 h-5 text-indigo-400" />
-            <h2 className="text-lg font-bold text-slate-100 tracking-tight">Production Diagnostics</h2>
-            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 uppercase">
-              Admin Exclusive
-            </span>
+    <div className="space-y-6 min-w-0">
+      {/* Section Header & Controls */}
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800/80">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" aria-hidden="true" />
+            <h2 className="text-lg font-semibold text-slate-100 tracking-tight">
+              Service Intelligence Diagnostics
+            </h2>
+            <span className="text-xs font-mono text-slate-400">S1.2.6</span>
           </div>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Real-time verification of named Firestore database persistence, runtime credentials, and S1.2.5.1 Match Evidence Quality Gate.
+          <p className="text-sm text-slate-400 max-w-2xl leading-relaxed">
+            Real-time verification of named Firestore persistence, S1.2.5 Quality Gate checks,
+            official source authenticity, and match evidence inspection.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
             onClick={async () => {
               await fetchEvidenceReview(false);
               await fetchDiagnostics(false);
             }}
             disabled={isLoading || isProbing || isRecomputingDryRun || isPersistingMatches}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition disabled:opacity-50"
+            leftIcon={
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-indigo-400' : ''}`}
+              />
+            }
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-indigo-400' : ''}`} />
             Refresh Diagnostics
-          </button>
+          </Button>
 
-          <button
+          <Button
+            type="button"
+            variant="primary"
+            size="md"
             onClick={handleRunPersistenceTest}
             disabled={isLoading || isProbing || isRecomputingDryRun || isPersistingMatches}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition disabled:opacity-50"
+            isLoading={isProbing}
+            leftIcon={<Play className="w-3.5 h-3.5 fill-current" />}
           >
-            <Play className={`w-3.5 h-3.5 fill-current ${isProbing ? 'animate-pulse' : ''}`} />
-            {isProbing ? 'Running Probe...' : 'Run Persistence Test'}
-          </button>
+            {isProbing ? 'Running Probe…' : 'Run Persistence Test'}
+          </Button>
         </div>
       </div>
 
       {/* Error or Notice Alerts (Fault-Isolated by Subsystem) */}
       {error && (
-        <div className="p-3.5 rounded-xl bg-rose-950/40 border border-rose-800/60 flex items-start gap-2.5 text-xs text-rose-200">
-          <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-rose-950/30 border border-rose-700/50 flex items-start gap-2.5 text-sm text-rose-200"
+        >
+          <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="flex-1">
-            <span className="font-semibold text-rose-300">Diagnostic Subsystem Notice:</span> {error}
+            <span className="font-medium text-rose-300">Diagnostic Subsystem Notice:</span> {error}
           </div>
-          <button onClick={() => setError(null)} className="text-rose-400 hover:text-rose-200 font-mono text-[10px]">
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="text-rose-300 hover:text-rose-100 text-xs shrink-0 cursor-pointer"
+          >
             Dismiss
           </button>
         </div>
       )}
 
       {inspectorError && (
-        <div className="p-3.5 rounded-xl bg-rose-950/40 border border-rose-800/60 flex items-start gap-2.5 text-xs text-rose-200">
-          <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-rose-950/30 border border-rose-700/50 flex items-start gap-2.5 text-sm text-rose-200"
+        >
+          <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="flex-1">
-            <span className="font-semibold text-rose-300">Match Evidence Inspector Error:</span> {inspectorError}
+            <span className="font-medium text-rose-300">Match Evidence Inspector Error:</span>{' '}
+            {inspectorError}
           </div>
           <button
+            type="button"
             onClick={() => setInspectorError(null)}
-            className="text-rose-400 hover:text-rose-200 font-mono text-[10px]"
+            className="text-rose-300 hover:text-rose-100 text-xs shrink-0 cursor-pointer"
           >
             Dismiss
           </button>
@@ -638,15 +662,16 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
 
       {((report?.subsystemErrors && report.subsystemErrors.length > 0) ||
         (evidenceReview?.auditSectionErrors && evidenceReview.auditSectionErrors.length > 0)) && (
-        <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-800/60 space-y-1 text-xs font-mono text-amber-200">
-          <div className="font-bold text-amber-300 flex items-center gap-1.5">
-            <AlertTriangle className="w-4 h-4 text-amber-400" />
-            <span>Isolated Subsystem Warning(s):</span>
+        <div className="p-4 rounded-xl bg-amber-950/25 border border-amber-700/50 space-y-1.5 text-xs font-mono text-amber-200">
+          <div className="font-semibold text-amber-300 flex items-center gap-1.5 font-sans">
+            <AlertTriangle className="w-4 h-4 text-amber-400" aria-hidden="true" />
+            <span>Isolated Subsystem Warning(s)</span>
           </div>
           {[...(report?.subsystemErrors || []), ...(evidenceReview?.auditSectionErrors || [])].map(
             (subErr, idx) => (
-              <div key={idx} className="text-[11px]">
-                <span className="text-amber-300 font-bold">[{subErr.subsystem}]</span>: {subErr.error}
+              <div key={idx} className="text-xs">
+                <span className="text-amber-300 font-semibold">[{subErr.subsystem}]</span>:{' '}
+                {subErr.error}
               </div>
             ),
           )}
@@ -654,141 +679,151 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
       )}
 
       {probeNotice && (
-        <div className="p-3.5 rounded-xl bg-emerald-950/40 border border-emerald-800/60 flex items-start gap-2.5 text-xs text-emerald-200">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+        <div
+          role="status"
+          className="p-4 rounded-xl bg-emerald-950/30 border border-emerald-700/50 flex items-start gap-2.5 text-sm text-emerald-200"
+        >
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="flex-1">
-            <span className="font-semibold text-emerald-300">Verification Notice:</span> {probeNotice}
+            <span className="font-medium text-emerald-300">Verification Notice:</span> {probeNotice}
           </div>
           <button
+            type="button"
             onClick={() => setProbeNotice(null)}
-            className="text-emerald-400 hover:text-emerald-200 font-mono text-[10px]"
+            className="text-emerald-300 hover:text-emerald-100 text-xs shrink-0 cursor-pointer"
           >
             Dismiss
           </button>
         </div>
       )}
 
-      {/* 4 Status Ribbons */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-          <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block">
-            Runtime Environment
-          </span>
-          <div className="flex items-center gap-1.5">
-            <Server className="w-4 h-4 text-indigo-400 shrink-0" />
-            <span className="text-sm font-semibold text-slate-200 truncate">
-              {report?.runtimeInfo.environment || 'Evaluating...'}
+      {/* 4 Status Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 min-[1400px]:grid-cols-4 gap-4">
+        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2 min-w-0">
+          <span className="text-xs font-medium text-slate-400 block">Runtime Environment</span>
+          <div className="flex items-center gap-2">
+            <Server className="w-4 h-4 text-indigo-400 shrink-0" aria-hidden="true" />
+            <span className="text-sm font-semibold text-slate-100 truncate">
+              {report?.runtimeInfo.environment || 'Evaluating…'}
             </span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400 block truncate">
+          <span className="text-xs font-mono text-slate-400 block truncate">
             {report?.runtimeInfo.cloudRunService
               ? `Service: ${report.runtimeInfo.cloudRunService}`
               : 'Preview Sandbox Context'}
           </span>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-          <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block">
-            Firestore Connection
-          </span>
-          <div className="flex items-center gap-1.5">
-            <Database className="w-4 h-4 text-cyan-400 shrink-0" />
+        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2 min-w-0">
+          <span className="text-xs font-medium text-slate-400 block">Firestore Connection</span>
+          <div className="flex items-center gap-2">
+            <Database className="w-4 h-4 text-cyan-400 shrink-0" aria-hidden="true" />
             <span
-              className={`px-2 py-0.5 rounded text-xs font-mono font-bold border ${getStatusColor(
+              className={`px-2 py-0.5 rounded text-xs font-mono font-semibold border truncate ${getStatusColor(
                 report?.firestoreConnection || 'NOT_VERIFIED',
               )}`}
             >
               {report?.firestoreConnection || 'CHECKING'}
             </span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400 block truncate">
-            Database: {report?.runtimeInfo.firestoreDatabaseId.split('-')[0]}...
+          <span className="text-xs font-mono text-slate-400 block truncate">
+            {report?.runtimeInfo.firebaseProjectId || 'signalyn-5406e'}
           </span>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-          <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block">Storage Mode</span>
-          <div className="flex items-center gap-1.5">
-            <Activity className="w-4 h-4 text-amber-400 shrink-0" />
+        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2 min-w-0">
+          <span className="text-xs font-medium text-slate-400 block">Storage Mode</span>
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
             <span
-              className={`px-2 py-0.5 rounded text-xs font-mono font-bold border ${getStatusColor(
+              className={`px-2 py-0.5 rounded text-xs font-mono font-semibold border truncate ${getStatusColor(
                 report?.storageMode || 'UNKNOWN',
               )}`}
             >
               {report?.storageMode || 'UNKNOWN'}
             </span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400 block truncate">
+          <span className="text-xs text-slate-400 block truncate">
             {report?.storageMode === 'FIRESTORE_AUTHORITATIVE'
-              ? 'Authoritative Database Writes'
-              : 'Isolated Preview In-Memory'}
+              ? 'Authoritative database writes'
+              : 'Isolated preview in-memory'}
           </span>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-          <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block">
-            Persistence Status
-          </span>
-          <div className="flex items-center gap-1.5">
-            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2 min-w-0">
+          <span className="text-xs font-medium text-slate-400 block">Persistence Status</span>
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
             <span
-              className={`px-2 py-0.5 rounded text-xs font-mono font-bold border ${getStatusColor(
+              className={`px-2 py-0.5 rounded text-xs font-mono font-semibold border truncate ${getStatusColor(
                 report?.overallVerificationStatus || 'PRODUCTION_NOT_VERIFIED',
               )}`}
             >
               {report?.overallVerificationStatus || 'PRODUCTION_NOT_VERIFIED'}
             </span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400 block truncate">
+          <span className="text-xs text-slate-400 block truncate">
             {report?.overallVerificationStatus === 'PRODUCTION_VERIFIED'
-              ? 'Verified in Deployed Cloud Run'
-              : 'Requires Cloud Run Verification'}
+              ? 'Verified in deployed Cloud Run'
+              : 'Requires Cloud Run verification'}
           </span>
         </div>
       </div>
 
-      {/* Runtime Information Details Bar */}
-      <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800/80 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs font-mono">
-        <div>
-          <span className="text-[10px] text-slate-400 uppercase block">Runtime Env</span>
-          <span className="text-slate-100 font-semibold">{report?.runtimeInfo.environment || 'Unknown'}</span>
+      {/* Runtime Information Details */}
+      <dl className="p-4 rounded-xl bg-slate-900 border border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-3 text-xs">
+        <div className="min-w-0 space-y-0.5">
+          <dt className="text-slate-400">Runtime Environment</dt>
+          <dd className="text-slate-100 font-mono font-medium">
+            {report?.runtimeInfo.environment || 'Unknown'}
+          </dd>
         </div>
-        <div>
-          <span className="text-[10px] text-slate-400 uppercase block">Cloud Run Service</span>
-          <span className="text-slate-200">{report?.runtimeInfo.cloudRunService || 'Not Verifiable'}</span>
+        <div className="min-w-0 space-y-0.5">
+          <dt className="text-slate-400">Cloud Run Service &amp; Region</dt>
+          <dd className="text-slate-200 font-mono">
+            {report?.runtimeInfo.cloudRunService || 'Not verifiable'} ·{' '}
+            {report?.runtimeInfo.cloudRunRegion || 'Not verifiable'}
+          </dd>
         </div>
-        <div>
-          <span className="text-[10px] text-slate-400 uppercase block">Cloud Run Region</span>
-          <span className="text-slate-200">{report?.runtimeInfo.cloudRunRegion || 'Not Verifiable'}</span>
-        </div>
-        <div>
-          <span className="text-[10px] text-slate-400 uppercase block">Firebase Project ID</span>
-          <span className="text-indigo-300">{report?.runtimeInfo.firebaseProjectId || 'signalyn-5406e'}</span>
-        </div>
-        <div>
-          <span className="text-[10px] text-slate-400 uppercase block">Firestore Database ID</span>
-          <span className="text-cyan-300 break-all text-[10px]">
-            {report?.runtimeInfo.firestoreDatabaseId || 'ai-studio-signalyn-4ae53645-c201-40dc-b0f8-89d40cdf8d34'}
-          </span>
-        </div>
-        <div>
-          <span className="text-[10px] text-slate-400 uppercase block">Last Diagnostic Run</span>
-          <span className="text-slate-200">
+        <div className="min-w-0 space-y-0.5">
+          <dt className="text-slate-400">Last Diagnostic Run</dt>
+          <dd className="text-slate-200 font-mono tabular-nums">
             {report?.runtimeInfo.timestamp
               ? new Date(report.runtimeInfo.timestamp).toLocaleTimeString()
               : 'Pending'}
-          </span>
+          </dd>
         </div>
-      </div>
+        <div className="min-w-0 space-y-0.5">
+          <dt className="text-slate-400">Firebase Project ID</dt>
+          <dd>
+            <CopyableIdentifier
+              value={report?.runtimeInfo.firebaseProjectId || 'signalyn-5406e'}
+              label="Firebase Project ID"
+            />
+          </dd>
+        </div>
+        <div className="min-w-0 space-y-0.5 sm:col-span-2">
+          <dt className="text-slate-400">Firestore Database ID</dt>
+          <dd>
+            <CopyableIdentifier
+              value={
+                report?.runtimeInfo.firestoreDatabaseId ||
+                'ai-studio-signalyn-4ae53645-c201-40dc-b0f8-89d40cdf8d34'
+              }
+              label="Firestore Database ID"
+            />
+          </dd>
+        </div>
+      </dl>
 
       {/* S1.2.5.1 Objective 7: 6 Separated Subsystem Statuses */}
-      <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800/90 space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-mono font-bold uppercase text-indigo-300">
-            Production Subsystem Health & Isolation Matrix (S1.2.5.1)
+      <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-slate-100">
+            Production Subsystem Health &amp; Isolation Matrix (S1.2.5.1)
           </span>
-          <span className="text-[10px] font-mono text-slate-400">
-            Fault-Isolated Subsystems • Zero Cross-Module Cascade
+          <span className="text-xs text-slate-400">
+            Fault-isolated subsystems · zero cross-module cascade
           </span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs font-mono">

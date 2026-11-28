@@ -300,7 +300,25 @@ export async function getBacklogInventory(): Promise<BacklogInventory> {
       alreadySkippedArticles++;
       countsByCategory.OUT_OF_SCOPE++;
     } else if (status === 'FAILED') {
-      if (isBackfillRetryEligible(art)) {
+      const isTodayFailed = art.publishedAt
+        ? isWithinAthensReportingWindow(art.publishedAt, reportingWindow.windowStartIso, reportingWindow.windowEndIso)
+        : false;
+      const isExcludedFailed =
+        art.backfillExcluded === true || briefReferencedIds.has(art.id) || isTodayFailed;
+      const relFailed = classifyStrategicRelevance({
+        title: art.title,
+        excerpt: art.excerpt,
+        rawCategories: art.rawCategories,
+        sourceName: art.sourceName,
+        canonicalUrl: art.canonicalUrl,
+      });
+      const isAutoBackfillHardwareCategory =
+        relFailed.decision !== 'OUT_OF_SCOPE' &&
+        ['SMARTPHONE', 'WEARABLE', 'AUDIO', 'TABLET'].includes(relFailed.category);
+
+      // Must match selectHistoricalCandidates() 1:1 so inventory never reports excluded or
+      // manual-review-only failures (e.g. Daily Brief references) as queued for automatic backfill.
+      if (isBackfillRetryEligible(art) && !isExcludedFailed && isAutoBackfillHardwareCategory) {
         failedArticlesEligibleForRetry++;
       } else {
         permanentFailures++;
@@ -381,6 +399,10 @@ export async function getBacklogInventory(): Promise<BacklogInventory> {
     }
   });
 
+  const actionableFailedArticles = failedArticlesEligibleForRetry + permanentFailures;
+  const eligibleForAutomaticBackfill =
+    pendingHistoricalStrategicArticles + failedArticlesEligibleForRetry;
+
   return {
     totalStoredArticles,
     alreadyAnalyzedArticles,
@@ -394,8 +416,14 @@ export async function getBacklogInventory(): Promise<BacklogInventory> {
     failedArticlesEligibleForRetry,
     permanentFailures,
     archivedFailedArticles,
-    actionableFailedArticles: failedArticlesEligibleForRetry + permanentFailures,
+    actionableFailedArticles,
+    eligibleForAutomaticBackfill,
+    historicalArticlesRequiringReview: actionableFailedArticles,
     preservedReferenceArticles,
+    dailyPipelineSchedule: {
+      time: '06:00',
+      timezone: reportingWindow.timezone,
+    },
     countsByCategory,
     countsByCompany,
     countsBySource,

@@ -25,6 +25,7 @@ import { AnalyticsView } from './components/analytics/AnalyticsView';
 import { SourcesManager } from './components/sources/SourcesManager';
 import { EntityReviewsView } from './components/reviews/EntityReviewsView';
 import { SettingsView } from './components/settings/SettingsView';
+import { SystemDiagnosticsPanel } from './components/settings/SystemDiagnosticsPanel';
 import { HistoricalBackfillView } from './components/backfill/HistoricalBackfillView';
 import { RestrictedAccessView } from './components/common/RestrictedAccessView';
 
@@ -86,6 +87,16 @@ const MainContent: React.FC = () => {
             onReturn={() => setActiveTab('overview')}
           />
         );
+      case 'system-diagnostics':
+        return canManage ? (
+          <SystemDiagnosticsPanel />
+        ) : (
+          <RestrictedAccessView
+            title="System Diagnostics Restricted"
+            description="System Diagnostics, Firestore persistence probes, Service Intelligence quality gates, and Voice of Customer classification sandboxes are restricted to verified administrators."
+            onReturn={() => setActiveTab('overview')}
+          />
+        );
       case 'settings':
         return <SettingsView />;
       default:
@@ -118,7 +129,11 @@ const MainContent: React.FC = () => {
             onToggleMobileMenu={() => setIsMobileMenuOpen((prev) => !prev)}
           />
 
-          <main className="flex-1 p-4 md:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          <main
+            className={`flex-1 p-4 md:p-6 lg:p-8 w-full mx-auto ${
+              activeTab === 'system-diagnostics' ? 'max-w-[1600px]' : 'max-w-7xl'
+            }`}
+          >
             {renderActiveView()}
           </main>
         </div>

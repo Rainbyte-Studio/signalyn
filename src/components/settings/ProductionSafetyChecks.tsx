@@ -1,11 +1,37 @@
 import { useRef, useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
-import { Button, ContentCard, SectionHeader, SemanticBadge } from '../common/DesignSystem';
+import { AlertTriangle, CheckCircle2, HelpCircle, ShieldCheck, XCircle } from 'lucide-react';
+import { Button } from '../common/DesignSystem';
+import { CopyableIdentifier } from '../diagnostics/CopyableIdentifier';
 import { aiIntelligenceService } from '../../services/aiIntelligenceService';
-import { DELETION_SAFETY_ROUTES, type ProductionSafetyReport, type SafetyCheckStatus } from '../../types/productionSafetyDiagnostics';
+import {
+  DELETION_SAFETY_ROUTES,
+  type ProductionSafetyReport,
+  type SafetyCheckStatus,
+} from '../../types/productionSafetyDiagnostics';
 
 function CheckStatus({ status }: { status: SafetyCheckStatus }) {
-  return <SemanticBadge variant={status === 'PASS' ? 'verified' : status === 'FAIL' ? 'error' : 'neutral'}>{status}</SemanticBadge>;
+  if (status === 'PASS') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 whitespace-nowrap shrink-0">
+        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>PASS</span>
+      </span>
+    );
+  }
+  if (status === 'FAIL') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-400 whitespace-nowrap shrink-0">
+        <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>FAIL</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
+      <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
+      <span>UNVERIFIED</span>
+    </span>
+  );
 }
 
 function enabled(value?: boolean | null) {
@@ -52,71 +78,158 @@ export function ProductionSafetyChecks() {
   const backend = report?.backend;
   const environment = backend?.environment;
   const transaction = backend?.transaction;
-  const environmentRows = [
-    ['Application version', backend?.release.appVersion],
-    ['Source fingerprint', backend?.release.sourceFingerprint],
-    ['Cloud Run revision', environment?.revision],
-    ['Firestore project', environment?.firestoreProject],
-    ['Firestore database', environment?.firestoreDatabase],
-    ['Gemini quota accounting mode', environment?.quotaAccountingMode],
-    ['Permanent article deletion', enabled(environment?.permanentDeletionEnabled)],
-    ['Historical Backfill', enabled(environment?.historicalBackfillEnabled)],
-    ['Daily Pipeline runtime', environment?.dailyPipeline?.replaceAll('_', ' ')],
+
+  const environmentRows: Array<{ label: string; value?: string | null; copyable?: boolean; mono?: boolean }> = [
+    { label: 'Application version', value: backend?.release.appVersion, mono: true },
+    { label: 'Source fingerprint', value: backend?.release.sourceFingerprint, copyable: true, mono: true },
+    { label: 'Cloud Run revision', value: environment?.revision, copyable: true, mono: true },
+    { label: 'Firestore project', value: environment?.firestoreProject, copyable: true, mono: true },
+    { label: 'Firestore database', value: environment?.firestoreDatabase, copyable: true, mono: true },
+    { label: 'Gemini quota accounting mode', value: environment?.quotaAccountingMode, mono: true },
+    { label: 'Permanent article deletion', value: enabled(environment?.permanentDeletionEnabled) },
+    { label: 'Historical Backfill', value: enabled(environment?.historicalBackfillEnabled) },
+    { label: 'Daily Pipeline runtime', value: environment?.dailyPipeline?.replaceAll('_', ' ') },
   ];
 
   return (
-    <ContentCard className="space-y-5 p-5">
-      <SectionHeader
-        title="Production Safety Checks"
-        subtitle="Checks deletion safeguards and Firestore transactions. Uses a temporary diagnostic record and makes no Gemini requests."
-        badge={<ShieldCheck className="h-4 w-4 text-indigo-400" aria-hidden="true" />}
-        actions={<Button type="button" size="sm" onClick={runChecks} disabled={busy}>{busy ? 'Running checks…' : 'Run Safety Checks'}</Button>}
-      />
-      <div aria-live="polite" aria-busy={busy} className="space-y-5">
-        {problem && <p className="text-sm text-amber-300">{problem}</p>}
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
-            <h3 className="text-sm font-semibold text-slate-100">Permanent deletion safeguards</h3>
-            {DELETION_SAFETY_ROUTES.map((route, index) => {
-              const result = report?.deletion.find((entry) => entry.route === route);
-              return (
-                <div key={route} className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-sm text-slate-200">{deletionLabels[index]}</p>
-                    <p className="break-all font-mono text-xs text-slate-400">
-                      {result?.httpStatus ? 'HTTP ' + result.httpStatus : 'No verified response'}
-                      {result?.disabledCodeConfirmed && ' · PERMANENT_ARTICLE_DELETION_DISABLED'}
-                    </p>
-                  </div>
-                  <CheckStatus status={result?.status ?? 'UNVERIFIED'} />
-                </div>
-              );
-            })}
+    <div className="space-y-6">
+      {/* Section Header */}
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800/80">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-indigo-400 shrink-0" aria-hidden="true" />
+            <h2 className="text-lg font-semibold text-slate-100 tracking-tight">
+              Production Safety Checks
+            </h2>
           </div>
-          <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-sm font-semibold text-slate-100">Firestore transactions</h3>
-              <CheckStatus status={transaction?.status ?? 'UNVERIFIED'} />
+          <p className="text-sm text-slate-400 max-w-2xl leading-relaxed">
+            Verifies permanent deletion safeguards and Firestore transactions using a temporary diagnostic record. Runs only on manual trigger and makes zero Gemini requests.
+          </p>
+        </div>
+
+        <div className="shrink-0">
+          <Button
+            type="button"
+            variant="primary"
+            size="md"
+            onClick={runChecks}
+            disabled={busy}
+            isLoading={busy}
+          >
+            {busy ? 'Running checks…' : 'Run Safety Checks'}
+          </Button>
+        </div>
+      </div>
+
+      <div aria-live="polite" aria-busy={busy} className="space-y-6">
+        {problem && (
+          <div
+            role="alert"
+            className="rounded-xl bg-amber-950/25 border border-amber-500/30 p-4 flex items-start gap-3 text-sm text-amber-200"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <p>{problem}</p>
+          </div>
+        )}
+
+        {/* Verification Cards */}
+        <div className="grid gap-6 lg:grid-cols-2">
+          <section className="rounded-xl bg-slate-900 border border-slate-800 p-5 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-100">
+                Permanent deletion safeguards
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Confirms permanent deletion routes remain protected unless explicitly enabled.
+              </p>
             </div>
-            <p className="text-sm text-slate-400">{transaction ? transactionStages[transaction.stage] : 'Run the checks to verify transaction commits.'}</p>
+
+            <div className="divide-y divide-slate-800/80">
+              {DELETION_SAFETY_ROUTES.map((route, index) => {
+                const result = report?.deletion.find((entry) => entry.route === route);
+                return (
+                  <div key={route} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-4">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-medium text-slate-200">{deletionLabels[index]}</p>
+                      <p className="break-all font-mono text-xs text-slate-400">
+                        {result?.httpStatus ? `HTTP ${result.httpStatus}` : 'No verified response'}
+                        {result?.disabledCodeConfirmed && ' · PERMANENT_ARTICLE_DELETION_DISABLED'}
+                      </p>
+                    </div>
+                    <CheckStatus status={result?.status ?? 'UNVERIFIED'} />
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="rounded-xl bg-slate-900 border border-slate-800 p-5 space-y-4 flex flex-col justify-between">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">Firestore transactions</h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Atomic create, query, update, and cleanup verification.
+                  </p>
+                </div>
+                <CheckStatus status={transaction?.status ?? 'UNVERIFIED'} />
+              </div>
+
+              <p className="text-sm text-slate-300 leading-relaxed">
+                {busy
+                  ? 'Executing bounded Firestore transaction lifecycle check…'
+                  : transaction
+                  ? transactionStages[transaction.stage]
+                  : 'Run Safety Checks to verify atomic Firestore transaction commits and cleanup.'}
+              </p>
+            </div>
+
             {transaction?.status === 'FAIL' && !transaction.cleanupVerified && (
-              <p className="text-sm text-amber-300">Temporary record cleanup is unverified. Check the server log before retrying.</p>
+              <div className="rounded-lg bg-amber-950/30 border border-amber-500/30 p-3 text-xs text-amber-200">
+                Temporary record cleanup is unverified. Check the server log before retrying.
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Production Environment Metadata */}
+        <section className="rounded-xl bg-slate-900 border border-slate-800 p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800/80">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-100">Production environment</h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Runtime identifiers and safety flags reported directly by the backend service.
+              </p>
+            </div>
+            {!report && !busy && (
+              <span className="text-xs text-slate-500">Awaiting manual check</span>
             )}
           </div>
-        </div>
-        <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
-          <h3 className="text-sm font-semibold text-slate-100">Production environment</h3>
-          <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {environmentRows.map(([label, value]) => (
-              <div key={label}>
+
+          <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
+            {environmentRows.map(({ label, value, copyable, mono }) => (
+              <div key={label} className="min-w-0 space-y-1">
                 <dt className="text-xs text-slate-400">{label}</dt>
-                <dd className="break-all text-sm text-slate-100">{value || 'Unverified'}</dd>
+                <dd className="text-sm text-slate-100 min-w-0">
+                  {copyable && value ? (
+                    <CopyableIdentifier value={value} label={label} />
+                  ) : (
+                    <span className={mono ? 'font-mono text-xs tabular-nums break-all' : 'font-medium'}>
+                      {value || 'Unverified'}
+                    </span>
+                  )}
+                </dd>
               </div>
             ))}
           </dl>
-          {environment && <p className="text-xs text-slate-400">Pipeline runtime status does not indicate whether Cloud Scheduler is paused.</p>}
-        </div>
+
+          {environment && (
+            <p className="text-xs text-slate-400 pt-2 border-t border-slate-800/70">
+              Pipeline runtime status does not indicate whether Cloud Scheduler is paused.
+            </p>
+          )}
+        </section>
       </div>
-    </ContentCard>
+    </div>
   );
 }

@@ -262,6 +262,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const targetHash = buildNavigationHash(tab, {
         currentHash,
         preserveExistingSettingsHash: tab === 'settings',
+        preserveExistingDiagnosticsHash: tab === 'system-diagnostics',
       });
       if (currentHash !== targetHash) {
         window.history.pushState({ activeTab: tab }, '', targetHash);

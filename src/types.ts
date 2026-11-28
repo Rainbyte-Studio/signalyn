@@ -449,7 +449,13 @@ export interface BacklogInventory {
   permanentFailures: number;
   archivedFailedArticles?: number;
   actionableFailedArticles?: number;
+  eligibleForAutomaticBackfill?: number;
+  historicalArticlesRequiringReview?: number;
   preservedReferenceArticles?: number;
+  dailyPipelineSchedule?: {
+    time: string;
+    timezone: string;
+  };
   countsByCategory: Record<string, number>;
   countsByCompany: Record<string, number>;
   countsBySource: Record<string, number>;
@@ -955,6 +961,7 @@ export type NavigationTab =
   | 'backfill'
   | 'sources'
   | 'reviews'
+  | 'system-diagnostics'
   | 'settings';
 
 export interface DashboardMetrics {

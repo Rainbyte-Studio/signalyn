@@ -11,7 +11,7 @@
  * - Collapsed Administrator-Only Advanced Details (7-category reconciliation, quota telemetry, maintenance)
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   Play,
   Pause,
@@ -33,11 +33,13 @@ import {
   Gauge,
 } from 'lucide-react';
 import { aiIntelligenceService } from '../../services/aiIntelligenceService';
+import { useHistoricalBackfillSnapshot } from '../../hooks/useHistoricalBackfillSnapshot';
 import {
-  BacklogInventory,
+  deriveHistoricalBackfillMetrics,
+  deriveHistoricalBackfillOperationalStatus,
+} from '../../utils/historicalBackfillSummary';
+import {
   BackfillBatchResult,
-  GeminiQuotaStatus,
-  HistoricalBackfillConfig,
   OutOfScopeCleanupPreview,
   OutOfScopeCleanupResult,
   UncertainArticlesPreview,
@@ -50,12 +52,20 @@ interface HistoricalBackfillSectionProps {
 }
 
 export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps> = ({ canManage }) => {
-  // Core inventory, config, quota & live pipeline status
-  const [inventory, setInventory] = useState<BacklogInventory | null>(null);
-  const [backfillConfig, setBackfillConfig] = useState<HistoricalBackfillConfig | null>(null);
-  const [quotaStatus, setQuotaStatus] = useState<GeminiQuotaStatus | null>(null);
-  const [loadingInventory, setLoadingInventory] = useState<boolean>(false);
-  const [pipelineActive, setPipelineActive] = useState<boolean>(false);
+  // Core inventory, config, checkpoint, quota & live pipeline status (shared canonical snapshot)
+  const {
+    inventory,
+    backfillConfig,
+    checkpoint,
+    quotaStatus,
+    pipelineActive,
+    loading: loadingInventory,
+    error: snapshotError,
+    refresh: refreshSnapshot,
+    setBackfillConfig,
+    setCheckpoint,
+    setPipelineActive,
+  } = useHistoricalBackfillSnapshot();
 
   // Explicit enable/disable confirmation
   const [togglingConfig, setTogglingConfig] = useState<boolean>(false);
@@ -63,8 +73,8 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
 
   // Batch controls & checkpoint state
   const [batchSize, setBatchSize] = useState<number>(20);
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
-  const [isPaused, setIsPaused] = useState<boolean>(false);
+  const activeRunId = checkpoint?.runId ?? null;
+  const isPaused = checkpoint?.isPaused ?? false;
   const [executingBatch, setExecutingBatch] = useState<boolean>(false);
   const [lastBatchResult, setLastBatchResult] = useState<BackfillBatchResult | null>(null);
   const [confirmCancelOpen, setConfirmCancelOpen] = useState<boolean>(false);
@@ -74,8 +84,10 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
   const [loadingPreview, setLoadingPreview] = useState<boolean>(false);
 
   // Messages
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [actionErrorMessage, setActionErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const errorMessage = actionErrorMessage || snapshotError;
+  const setErrorMessage = setActionErrorMessage;
 
   // Modals
   const [reviewPanelOpen, setReviewPanelOpen] = useState<boolean>(false);
@@ -94,42 +106,9 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
   const [loadingUncertainPreview, setLoadingUncertainPreview] = useState<boolean>(false);
 
   const fetchInventory = useCallback(async () => {
-    setLoadingInventory(true);
-    setErrorMessage(null);
-    try {
-      const [inv, checkpoint, pipelineStatus, cfg, quota] = await Promise.all([
-        aiIntelligenceService.getBacklogInventory(),
-        aiIntelligenceService.getHistoricalBackfillCheckpoint().catch(() => null),
-        aiIntelligenceService.getPipelineStatus().catch(() => null),
-        aiIntelligenceService.getHistoricalBackfillConfig().catch(() => ({
-          enabled: false,
-          source: 'default_disabled' as const,
-          updatedAt: null,
-          updatedBy: 'system-default',
-        })),
-        aiIntelligenceService.getGeminiQuotaStatus().catch(() => null),
-      ]);
-      setInventory(inv);
-      setBackfillConfig(cfg);
-      setQuotaStatus(quota);
-      if (checkpoint) {
-        setActiveRunId(checkpoint.runId);
-        setIsPaused(checkpoint.isPaused);
-      } else {
-        setActiveRunId(null);
-        setIsPaused(false);
-      }
-      setPipelineActive(Boolean(pipelineStatus?.isRunning || pipelineStatus?.lease?.active));
-    } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Could not load historical backfill status.');
-    } finally {
-      setLoadingInventory(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchInventory();
-  }, [fetchInventory]);
+    setActionErrorMessage(null);
+    await refreshSnapshot();
+  }, [refreshSnapshot]);
 
   const historicalProcessingEnabled = backfillConfig?.enabled === true;
   const quotaAllowsHistorical = quotaStatus ? quotaStatus.historicalAllowed : true;
@@ -178,7 +157,7 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
     try {
       if (activeRunId && isPaused) {
         await aiIntelligenceService.resumeBackfill(activeRunId);
-        setIsPaused(false);
+        setCheckpoint({ runId: activeRunId, isPaused: false, status: 'RUNNING' });
       }
 
       const res = await aiIntelligenceService.executeBackfillBatch({
@@ -189,30 +168,30 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
       setLastBatchResult(res);
 
       if (res.suspendedByQuota) {
-        setActiveRunId(res.runId);
-        setIsPaused(true);
+        setCheckpoint({ runId: res.runId, isPaused: true, status: 'PAUSED' });
         setErrorMessage(
           res.quotaStatusMessage ||
             'Historical analysis was paused automatically to protect daily Gemini API quota.'
         );
       } else if (res.isCompleted) {
-        setActiveRunId(null);
-        setIsPaused(false);
+        setCheckpoint(null);
         setSuccessMessage(
           res.itemsProcessed > 0
             ? `Batch complete: ${res.itemsSucceeded} article(s) analyzed.`
             : 'All currently eligible historical articles have been processed.'
         );
       } else if (res.yieldedToDailyPipeline) {
-        setActiveRunId(res.runId);
-        setIsPaused(true);
+        setCheckpoint({ runId: res.runId, isPaused: true, status: 'PAUSED' });
         setPipelineActive(true);
         setSuccessMessage(
           `Paused for the daily update after analyzing ${res.itemsSucceeded} article(s). You can resume when the daily update finishes.`
         );
       } else {
-        setActiveRunId(res.runId);
-        setIsPaused(res.isPaused);
+        setCheckpoint({
+          runId: res.runId,
+          isPaused: res.isPaused,
+          status: res.isPaused ? 'PAUSED' : 'RUNNING',
+        });
         setSuccessMessage(
           `Batch ${res.batchNumber} complete: ${res.itemsSucceeded} analyzed${
             res.itemsSkipped > 0 ? `, ${res.itemsSkipped} already covered` : ''
@@ -239,7 +218,7 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
     setErrorMessage(null);
     try {
       await aiIntelligenceService.pauseBackfill(activeRunId);
-      setIsPaused(true);
+      setCheckpoint({ runId: activeRunId, isPaused: true, status: 'PAUSED' });
       setSuccessMessage('Historical analysis paused. Progress has been saved.');
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Could not pause historical analysis.');
@@ -251,8 +230,7 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
     setErrorMessage(null);
     try {
       await aiIntelligenceService.cancelBackfill(activeRunId);
-      setActiveRunId(null);
-      setIsPaused(false);
+      setCheckpoint(null);
       setConfirmCancelOpen(false);
       setSuccessMessage('Current analysis run cancelled. Previously analyzed articles are preserved.');
       await fetchInventory();
@@ -328,82 +306,45 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
     }
   };
 
-  // Canonical KPI Calculations (strictly consistent with live inventory)
+  // Canonical KPI Calculations (single source of truth shared with Settings)
   const isInitialLoading = loadingInventory && !inventory;
-  const analyzedCount = inventory ? inventory.alreadyAnalyzedArticles : 0;
-  const historicalPending = inventory
-    ? (inventory.pendingHistoricalStrategicArticles ?? inventory.pendingStrategicallyRelevantArticles)
-    : 0;
-  const todayReserved = inventory ? (inventory.pendingTodayStrategicArticles ?? 0) : 0;
+  const metrics = deriveHistoricalBackfillMetrics(inventory, batchSize);
+  const analyzedCount = metrics.articlesAnalyzed;
+  const todayReserved = metrics.dailyPipelineReserved;
   const retryableFailures = inventory ? inventory.failedArticlesEligibleForRetry : 0;
-  const permanentFailures = inventory ? inventory.permanentFailures : 0;
-  const archivedFailures = inventory ? (inventory.archivedFailedArticles ?? 0) : 0;
-  const actionableFailures =
-    inventory?.actionableFailedArticles ?? retryableFailures + permanentFailures;
-  const preservedReferences = inventory ? (inventory.preservedReferenceArticles ?? 0) : 0;
-  const skippedOutOfScope = inventory ? (inventory.alreadySkippedArticles ?? 0) : 0;
-  const pendingOutOfScope = inventory ? inventory.pendingOutOfScopeArticles : 0;
+  const permanentFailures = metrics.manualReviewOnlyFailures;
+  const archivedFailures = metrics.archivedFailures;
+  const actionableFailures = metrics.historicalArticlesRequiringReview;
+  const preservedReferences = metrics.preservedReferenceArticles;
+  const skippedOutOfScope = metrics.skippedOutOfScope;
+  const pendingOutOfScope = metrics.pendingOutOfScope;
 
-  const articlesRemaining = historicalPending + retryableFailures;
-  const strategicTotal = analyzedCount + historicalPending + todayReserved + retryableFailures;
-  const completionPct =
-    strategicTotal > 0 ? Math.min(100, Math.round((analyzedCount / strategicTotal) * 100)) : 0;
-  const estimatedBatchesRemaining =
-    articlesRemaining > 0 ? Math.ceil(articlesRemaining / Math.max(1, batchSize)) : 0;
+  const articlesRemaining = metrics.pendingAutomaticAnalysis;
+  const strategicTotal = metrics.strategicTotal;
+  const completionPct = metrics.completionPct;
+  const estimatedBatchesRemaining = metrics.estimatedBatchesRemaining;
 
   const isBacklogCleared = !isInitialLoading && articlesRemaining === 0 && actionableFailures === 0;
   const hasAnyCleanableBacklog =
     articlesRemaining > 0 || actionableFailures > 0 || archivedFailures > 0 || skippedOutOfScope > 0 || pendingOutOfScope > 0;
 
-  // Plain-language operational status
-  const statusBanner = pipelineActive
-    ? {
-        dot: 'bg-amber-400',
-        tone: 'border-amber-800/60 bg-amber-950/25 text-amber-200',
-        headline: 'Daily update in progress',
-        detail: 'Historical processing is paused automatically until today’s daily update completes.',
-      }
-    : quotaStatus?.statusLevel === 'EXHAUSTED'
-    ? {
-        dot: 'bg-rose-400',
-        tone: 'border-rose-800/60 bg-rose-950/25 text-rose-200',
-        headline: 'Gemini quota limit reached',
-        detail: quotaStatus.userMessage,
-      }
-    : !historicalProcessingEnabled
-    ? {
-        dot: 'bg-slate-400',
-        tone: 'border-slate-700/80 bg-slate-900 text-slate-200',
-        headline: 'Historical processing is disabled by default',
-        detail: 'SIGNALYN prioritizes current market intelligence, Stories, and the Daily Brief. Enable explicitly only when needed.',
-      }
-    : quotaStatus?.statusLevel === 'RESERVED_ONLY'
-    ? {
-        dot: 'bg-amber-400',
-        tone: 'border-amber-800/60 bg-amber-950/25 text-amber-200',
-        headline: 'Remaining daily quota reserved for Daily Intelligence',
-        detail: quotaStatus.userMessage,
-      }
-    : executingBatch
-    ? {
-        dot: 'bg-indigo-400 animate-pulse',
-        tone: 'border-indigo-700/60 bg-indigo-950/30 text-indigo-200',
-        headline: 'Analyzing historical batch...',
-        detail: `Processing up to ${batchSize} archived articles in this batch.`,
-      }
-    : isPaused
-    ? {
-        dot: 'bg-amber-400',
-        tone: 'border-amber-800/50 bg-amber-950/20 text-amber-200',
-        headline: 'Historical analysis paused',
-        detail: 'Progress is saved. Select Continue Analysis whenever you choose to proceed.',
-      }
-    : {
-        dot: 'bg-emerald-400',
-        tone: 'border-slate-800 bg-slate-900/90 text-slate-200',
-        headline: 'Historical processing enabled (manual batches only)',
-        detail: 'Daily update scheduled for 06:00. Today’s articles and daily Gemini quota remain protected.',
-      };
+  // Canonical operational status (shared 1:1 with Settings card)
+  const operationalStatus = deriveHistoricalBackfillOperationalStatus({
+    config: backfillConfig,
+    checkpoint,
+    pipelineActive,
+    quotaStatus,
+    executingBatch,
+    batchSize,
+    scheduleLabel: metrics.dailyPipelineScheduleLabel,
+  });
+
+  const statusBanner = {
+    dot: operationalStatus.indicatorClass,
+    tone: operationalStatus.bannerToneClass,
+    headline: operationalStatus.headline,
+    detail: operationalStatus.detail,
+  };
 
   const reconciliationCategories = inventory
     ? [
@@ -458,13 +399,9 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
               </p>
             </div>
             <span
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold shrink-0 border ${
-                historicalProcessingEnabled
-                  ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-300'
-                  : 'bg-slate-950 border-slate-700 text-slate-300'
-              }`}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold shrink-0 border ${operationalStatus.badgeClass}`}
             >
-              {historicalProcessingEnabled ? 'Enabled' : 'Disabled'}
+              {operationalStatus.label}
             </span>
           </div>
 
@@ -633,11 +570,17 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
         </div>
 
         <div className="p-5 bg-slate-900 border border-slate-800 rounded-xl space-y-1.5">
-          <span className="text-xs font-medium text-slate-400 block">Articles Remaining</span>
+          <span className="text-xs font-medium text-slate-400 block">Pending Automatic Analysis</span>
           <div className="text-3xl font-bold font-mono tabular-nums text-indigo-300">
             {isInitialLoading ? '—' : articlesRemaining.toLocaleString()}
           </div>
-          <p className="text-xs text-slate-500">Archived articles queued for analysis</p>
+          <p className="text-xs text-slate-500">
+            {isInitialLoading
+              ? 'Checking eligible queue...'
+              : articlesRemaining === 0 && actionableFailures > 0
+              ? `No automatic queue · ${actionableFailures.toLocaleString()} requiring manual review`
+              : 'Archived hardware articles eligible for backfill'}
+          </p>
         </div>
 
         <div className="p-5 bg-slate-900 border border-slate-800 rounded-xl space-y-1.5">
@@ -690,7 +633,9 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
             <span className="font-mono tabular-nums">
-              {analyzedCount.toLocaleString()} analyzed · {articlesRemaining.toLocaleString()} historical remaining
+              {analyzedCount.toLocaleString()} analyzed · {articlesRemaining.toLocaleString()} pending automatic analysis
+              {actionableFailures > 0 ? ` · ${actionableFailures.toLocaleString()} requiring review` : ''}
+              {metrics.corporateUncertain > 0 ? ` · ${metrics.corporateUncertain.toLocaleString()} corporate / uncertain` : ''}
             </span>
             <span className="font-mono tabular-nums text-slate-500">
               {todayReserved.toLocaleString()} reserved for today’s daily update
@@ -710,9 +655,9 @@ export const HistoricalBackfillSection: React.FC<HistoricalBackfillSectionProps>
               <p className="text-[11px] opacity-80">{statusBanner.detail}</p>
             </div>
           </div>
-          <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 shrink-0">
+          <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 shrink-0 font-mono tabular-nums">
             <Clock className="w-3.5 h-3.5" />
-            <span>Daily update: 06:00</span>
+            <span>Daily update: {metrics.dailyPipelineScheduleLabel}</span>
           </div>
         </div>
 

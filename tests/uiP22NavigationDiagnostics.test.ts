@@ -5,6 +5,7 @@ import {
   NAVIGATION_GROUPS,
   getResolvedNavigationGroups,
 } from '../src/config/navigationConfig';
+import { ALL_DIAGNOSTICS_NAV_ITEMS } from '../src/components/diagnostics/diagnosticsHelpers';
 
 function runUiP22Tests() {
   console.log(
@@ -41,8 +42,8 @@ function runUiP22Tests() {
   );
   assert.equal(
     adminResolved.flatMap((g) => g.items).length,
-    16,
-    'Sidebar must preserve all 16 existing routes without adding a standalone top-level diagnostics route'
+    17,
+    'Sidebar must expose all 17 routes for admins including the dedicated System Diagnostics workspace'
   );
   assert.ok(
     !sidebarContent.includes('1.0 Foundation') &&
@@ -52,21 +53,26 @@ function runUiP22Tests() {
   );
   assert.ok(
     sidebarContent.includes('#system-diagnostics'),
-    'Sidebar.tsx footer must provide an admin-gated shortcut to Settings -> System Diagnostics'
+    'Sidebar.tsx footer must provide an admin-gated shortcut to the System Diagnostics workspace'
   );
   console.log('✓ 2. Sidebar 5-group architecture preservation and developer footer cleanup verified.');
 
-  // 3. Verify Unified System Diagnostics in SettingsView & SystemDiagnosticsPanel (Phase D & E)
+  // 3. Verify Dedicated System Diagnostics Workspace & SystemDiagnosticsPanel (Phase D & E)
   const settingsContent = fs.readFileSync(path.resolve('src/components/settings/SettingsView.tsx'), 'utf8');
+  const appContent = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
   const diagPanelContent = fs.readFileSync(
     path.resolve('src/components/settings/SystemDiagnosticsPanel.tsx'),
     'utf8'
   );
 
   assert.ok(
-    settingsContent.includes("'system-diagnostics'") &&
-      settingsContent.includes('<SystemDiagnosticsPanel'),
-    'SettingsView.tsx must integrate SystemDiagnosticsPanel under the system-diagnostics section'
+    appContent.includes("case 'system-diagnostics':") &&
+      appContent.includes('<SystemDiagnosticsPanel'),
+    'App.tsx must render SystemDiagnosticsPanel as a dedicated admin-gated workspace'
+  );
+  assert.ok(
+    !settingsContent.includes('<SystemDiagnosticsPanel'),
+    'SettingsView.tsx must not embed a duplicate SystemDiagnosticsPanel now that it has a dedicated workspace'
   );
   assert.ok(
     diagPanelContent.includes('if (!canManage)') &&
@@ -75,18 +81,18 @@ function runUiP22Tests() {
   );
 
   const requiredDiagSubTabs = [
-    "{ id: 'overview', label: 'Overview'",
-    "{ id: 'retail', label: 'Retail Intelligence'",
-    "{ id: 'service', label: 'Service Intelligence'",
-    "{ id: 'voc', label: 'Voice of Customer'",
-    "{ id: 'operations', label: 'System Operations'",
+    { id: 'overview', label: 'Overview' },
+    { id: 'retail', label: 'Retail Intelligence' },
+    { id: 'service', label: 'Service Intelligence' },
+    { id: 'voc', label: 'Voice of Customer' },
+    { id: 'operations', label: 'System Operations' },
+    { id: 'production-safety', label: 'Production Safety Checks' },
   ];
-  for (const tabDef of requiredDiagSubTabs) {
-    assert.ok(
-      diagPanelContent.includes(tabDef),
-      `SystemDiagnosticsPanel.tsx must include diagnostic section: ${tabDef}`
-    );
-  }
+  assert.deepEqual(
+    ALL_DIAGNOSTICS_NAV_ITEMS.map((item) => ({ id: item.id, label: item.label })),
+    requiredDiagSubTabs,
+    'diagnosticsHelpers.ts must expose all 6 required System Diagnostics sections'
+  );
   assert.ok(
     diagPanelContent.includes('<ProductionDiagnosticsPanel'),
     'SystemDiagnosticsPanel.tsx must host the Service Intelligence ProductionDiagnosticsPanel'
@@ -99,7 +105,7 @@ function runUiP22Tests() {
     diagPanelContent.includes('/api/voc/diagnostic/evaluate-sample'),
     'SystemDiagnosticsPanel.tsx must host the Voice of Customer Classifier & Matcher Sandbox'
   );
-  console.log('✓ 3. Unified System Diagnostics (5 sub-tabs) and strict admin route protection verified.');
+  console.log('✓ 3. Dedicated System Diagnostics workspace (6 sections) and strict admin route protection verified.');
 
   // 4. Verify Relocation of Developer Diagnostics from Normal User Views (Phase C & F)
   const retailViewContent = fs.readFileSync(

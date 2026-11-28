@@ -39,7 +39,7 @@ function runUiP221Tests() {
   );
 
   const allTabIds = NAVIGATION_GROUPS.flatMap((g) => g.items.map((i) => i.id));
-  assert.equal(allTabIds.length, 16, 'All 16 application routes must be present');
+  assert.equal(allTabIds.length, 17, 'All 17 application routes must be present');
   for (const tabId of allTabIds) {
     assert.ok(
       headerContent.includes(`case '${tabId}':`),
@@ -47,7 +47,7 @@ function runUiP221Tests() {
     );
   }
   console.log(
-    '✓ 1. Global Header height and layout tokens remain identical across Overview, Settings, Retail, Service, VoC, Sources, and all 16 routes.'
+    '✓ 1. Global Header height and layout tokens remain identical across Overview, Settings, System Diagnostics, Retail, Service, VoC, Sources, and all 17 routes.'
   );
 
   // 2. Standardized Header Typography & Control Sizing
@@ -145,12 +145,12 @@ function runUiP221Tests() {
     '✓ 7. "Collect Now" moved from the primary Header button row into the admin-only Operations overflow menu.'
   );
 
-  // 8. System Diagnostics Accessible for Admins
+  // 8. System Diagnostics Accessible for Admins via Dedicated Workspace
   assert.ok(
-    headerContent.includes("handleOpenSettings('#system-diagnostics')") &&
+    headerContent.includes("handleOpenDiagnostics('#system-diagnostics')") &&
       sidebarContent.includes('#system-diagnostics') &&
-      settingsContent.includes("'system-diagnostics'"),
-    'System Diagnostics remains accessible for admins from the Header Operations/Account menus, Sidebar footer, and Settings tabs'
+      allTabIds.includes('system-diagnostics'),
+    'System Diagnostics remains accessible for admins from the Header Operations/Account menus, Sidebar footer, and dedicated Administration navigation item'
   );
   console.log('✓ 8. System Diagnostics remains accessible across all admin entry points.');
 
@@ -189,7 +189,7 @@ function runUiP221Tests() {
   // 11. Conditional Operational Warnings
   assert.ok(
     headerContent.includes('errorSourcesCount > 0') &&
-      headerContent.includes("handleOpenSettings('#system-diagnostics:operations')"),
+      headerContent.includes("handleOpenDiagnostics('#system-diagnostics:operations')"),
     'Header.tsx must conditionally render source warning indicators only when errorSourcesCount > 0 and link admins to System Diagnostics -> Operations'
   );
   console.log('✓ 11. Operational warnings appear conditionally and route to System Diagnostics.');

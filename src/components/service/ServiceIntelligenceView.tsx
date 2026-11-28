@@ -292,10 +292,10 @@ export const ServiceIntelligenceView: React.FC = () => {
                 size="md"
                 onClick={() => {
                   if (typeof window !== 'undefined') window.location.hash = '#system-diagnostics:service';
-                  setActiveTab('settings');
+                  setActiveTab('system-diagnostics');
                 }}
                 leftIcon={<Database className="w-3.5 h-3.5 text-emerald-400" />}
-                title="Open Service Intelligence Diagnostics & Match Evidence Inspector in Settings"
+                title="Open Service Intelligence Diagnostics & Match Evidence Inspector"
               >
                 Service Diagnostics &amp; Inspector
               </Button>
