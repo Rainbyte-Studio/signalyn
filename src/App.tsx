@@ -5,6 +5,8 @@
 
 import React, { useCallback, useRef, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
+import { ThemeProvider } from './context/ThemeContext';
+import { DESIGN_TOKENS } from './styles/designTokens';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { ToastContainer } from './components/layout/ToastContainer';
@@ -104,13 +106,25 @@ const MainContent: React.FC = () => {
     }
   };
 
+  const isWideWorkspace = (DESIGN_TOKENS.layout.wideWorkspaces as readonly string[]).includes(
+    activeTab
+  );
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased selection:bg-indigo-500/30 selection:text-indigo-200">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-lg focus:bg-indigo-600 focus:text-white focus:text-xs focus:font-semibold"
+      >
+        Skip to main content
+      </a>
+
       {/* Mobile Drawer Backdrop */}
       {isMobileMenuOpen && (
         <div
           className="fixed inset-0 bg-black/60 z-30 lg:hidden backdrop-blur-xs"
           onClick={closeMobileMenu}
+          aria-hidden="true"
         />
       )}
 
@@ -130,8 +144,12 @@ const MainContent: React.FC = () => {
           />
 
           <main
-            className={`flex-1 p-4 md:p-6 lg:p-8 w-full mx-auto ${
-              activeTab === 'system-diagnostics' ? 'max-w-[1600px]' : 'max-w-7xl'
+            id="main-content"
+            tabIndex={-1}
+            className={`flex-1 ${DESIGN_TOKENS.layout.workspacePadding} w-full mx-auto focus:outline-none ${
+              isWideWorkspace
+                ? DESIGN_TOKENS.layout.contentWidth.wide
+                : DESIGN_TOKENS.layout.contentWidth.standard
             }`}
           >
             {renderActiveView()}
@@ -146,8 +164,10 @@ const MainContent: React.FC = () => {
 
 export default function App() {
   return (
-    <AppProvider>
-      <MainContent />
-    </AppProvider>
+    <ThemeProvider>
+      <AppProvider>
+        <MainContent />
+      </AppProvider>
+    </ThemeProvider>
   );
 }

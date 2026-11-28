@@ -8,18 +8,22 @@ export const ToastContainer: React.FC = () => {
   if (notifications.length === 0) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+    <div
+      aria-live="polite"
+      aria-label="Notifications"
+      className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"
+    >
       {notifications.map((notif) => {
         const getIcon = () => {
           switch (notif.type) {
             case 'success':
-              return <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />;
+              return <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />;
             case 'error':
-              return <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />;
+              return <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />;
             case 'warning':
-              return <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />;
+              return <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />;
             default:
-              return <Info className="w-4 h-4 text-indigo-400 shrink-0" />;
+              return <Info className="w-4 h-4 text-indigo-400 shrink-0" aria-hidden="true" />;
           }
         };
 
@@ -46,14 +50,16 @@ export const ToastContainer: React.FC = () => {
             <div className="flex-1 min-w-0">
               <h4 className="text-xs font-semibold text-slate-100">{notif.title}</h4>
               {notif.message && (
-                <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">{notif.message}</p>
+                <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">{notif.message}</p>
               )}
             </div>
             <button
+              type="button"
               onClick={() => dismissNotification(notif.id)}
-              className="text-slate-500 hover:text-slate-300 p-0.5 rounded"
+              aria-label={`Dismiss notification: ${notif.title}`}
+              className="text-slate-500 hover:text-slate-200 p-1 rounded-md cursor-pointer transition-colors"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
         );

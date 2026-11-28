@@ -497,7 +497,11 @@ export const DailyBriefView: React.FC = () => {
                   title="Admin Mutation: Run full 5-stage Daily Intelligence Pipeline"
                   className="px-3 py-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
                 >
-                  <Play className={`w-3.5 h-3.5 ${isRunningPipeline ? 'animate-pulse' : ''}`} />
+                  {isRunningPipeline ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
                   <span>{language === 'el' ? 'Εκτέλεση Pipeline' : 'Run Pipeline'}</span>
                 </button>
               </div>
@@ -628,7 +632,7 @@ export const DailyBriefView: React.FC = () => {
 
       {/* Main Brief Content: 5 Distinct States (LOADING | READ_ERROR | PUBLISHED_METADATA_MISMATCH | NOT_FOUND | LOADED) */}
       {viewState === 'LOADING' ? (
-        <div className="p-12 rounded-2xl bg-slate-900/50 border border-slate-800 flex flex-col items-center justify-center gap-3 text-slate-400">
+        <div className="p-12 rounded-xl bg-slate-900/50 border border-slate-800 flex flex-col items-center justify-center gap-3 text-slate-400">
           <RefreshCw className="w-6 h-6 animate-spin text-indigo-400" />
           <p className="text-xs font-mono">Loading Executive Daily Intelligence Brief...</p>
         </div>
@@ -636,7 +640,7 @@ export const DailyBriefView: React.FC = () => {
         <div
           role="alert"
           data-testid="daily-brief-read-error"
-          className="p-8 rounded-2xl bg-slate-900 border border-rose-500/40 text-center space-y-4 max-w-2xl mx-auto"
+          className="p-8 rounded-xl bg-slate-900 border border-rose-500/40 text-center space-y-4 max-w-2xl mx-auto"
         >
           <div className="w-12 h-12 rounded-full bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto">
             <AlertTriangle className="w-6 h-6 text-rose-400" />
@@ -673,7 +677,7 @@ export const DailyBriefView: React.FC = () => {
         <div
           role="status"
           data-testid="daily-brief-metadata-mismatch"
-          className="p-8 rounded-2xl bg-slate-900 border border-amber-500/40 text-center space-y-4 max-w-2xl mx-auto"
+          className="p-8 rounded-xl bg-slate-900 border border-amber-500/40 text-center space-y-4 max-w-2xl mx-auto"
         >
           <div className="w-12 h-12 rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto">
             <ShieldAlert className="w-6 h-6 text-amber-400" />
@@ -709,7 +713,7 @@ export const DailyBriefView: React.FC = () => {
       ) : viewState === 'NOT_FOUND' || !briefDoc || !activeContent ? (
         <div
           data-testid="daily-brief-not-found"
-          className="p-10 rounded-2xl bg-slate-900 border border-slate-800 text-center space-y-4"
+          className="p-10 rounded-xl bg-slate-900 border border-slate-800 text-center space-y-4"
         >
           <FileText className="w-10 h-10 text-slate-400 mx-auto" />
           <div className="space-y-1">
@@ -743,7 +747,7 @@ export const DailyBriefView: React.FC = () => {
           {/* ================================================================= */}
           {/* SECTION 1: EXECUTIVE SUMMARY                                      */}
           {/* ================================================================= */}
-          <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/30 border border-slate-800 space-y-5 shadow-lg">
+          <div className="p-6 rounded-xl bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/30 border border-slate-800 space-y-5 shadow-lg">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2.5 py-1 rounded-md text-xs font-mono font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
@@ -1109,7 +1113,7 @@ export const DailyBriefView: React.FC = () => {
           {/* SECTION 3: CHANGES SINCE YESTERDAY (COMPACT DELTA REFERENCE)      */}
           {/* ================================================================= */}
           {normalizedDelta && (
-            <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+            <div className="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
                 <div>
                   <h3 className="text-sm font-bold uppercase tracking-wider text-white flex items-center gap-2">

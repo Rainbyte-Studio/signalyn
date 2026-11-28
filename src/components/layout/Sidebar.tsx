@@ -155,9 +155,9 @@ export const Sidebar: React.FC<{ isMobileOpen?: boolean; onCloseMobile?: () => v
         aria-current={isActive ? 'page' : undefined}
         aria-label={effectiveCompact ? tooltipText : item.label}
         title={effectiveCompact ? tooltipText : undefined}
-        className={`w-full flex items-center ${
-          effectiveCompact ? 'justify-center px-2 py-2.5' : 'justify-between px-3 py-1.5'
-        } rounded-lg text-xs font-medium transition motion-reduce:transition-none group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 ${
+        className={`w-full min-h-[36px] flex items-center ${
+          effectiveCompact ? 'justify-center px-2 py-2' : 'justify-between px-3 py-1.5'
+        } rounded-lg text-xs font-medium transition motion-reduce:transition-none group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 ${
           isActive
             ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 shadow-xs'
             : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60 border border-transparent'
@@ -323,7 +323,7 @@ export const Sidebar: React.FC<{ isMobileOpen?: boolean; onCloseMobile?: () => v
                   onClick={() => handleToggleGroup(group.id)}
                   aria-expanded={isExpanded}
                   aria-controls={groupPanelId}
-                  className="w-full flex items-center justify-between px-2 py-1 rounded-md text-[10px] font-mono font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-200 hover:bg-slate-900/40 transition motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 select-none"
+                  className="w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[11px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-200 hover:bg-slate-900/40 transition motion-reduce:transition-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 select-none"
                 >
                   <span className="truncate">{group.label}</span>
 

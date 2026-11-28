@@ -638,8 +638,8 @@ export const FeedView: React.FC = () => {
                       )}
 
                       {article.processingStatus === 'PROCESSING' && (
-                        <span className="flex items-center gap-1 text-[10px] font-mono text-blue-400 animate-pulse">
-                          <RotateCw className="w-3 h-3 animate-spin" />
+                        <span className="flex items-center gap-1 text-[10px] font-mono text-blue-400">
+                          <RotateCw className="w-3 h-3 animate-spin" aria-hidden="true" />
                           <span>Analyzing...</span>
                         </span>
                       )}

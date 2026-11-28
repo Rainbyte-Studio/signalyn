@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import { AlertTriangle, Trash2, X, ShieldAlert, CheckCircle2, RefreshCw, Info, Lock } from 'lucide-react';
 import { Source } from '../../types';
 import { extractNormalizedDomain, getSourceFeeds } from '../../utils/urlUtils';
@@ -22,6 +22,7 @@ export const SafeDeleteSourceModal: React.FC<SafeDeleteSourceModalProps> = ({
   const [deletionReason, setDeletionReason] = useState('');
   const [deletionState, setDeletionState] = useState<DeletionState>('IDLE');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const titleId = useId();
 
   // Reset form when modal opens with a source
   useEffect(() => {
@@ -32,6 +33,17 @@ export const SafeDeleteSourceModal: React.FC<SafeDeleteSourceModalProps> = ({
       setErrorMessage(null);
     }
   }, [isOpen, source?.id]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && deletionState !== 'DELETING') {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, deletionState, onCancel]);
 
   if (!isOpen || !source) return null;
 
@@ -72,29 +84,37 @@ export const SafeDeleteSourceModal: React.FC<SafeDeleteSourceModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
+    <div
+      className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && deletionState !== 'DELETING') onCancel();
+      }}
+    >
       <div
         className="w-full max-w-lg bg-slate-900 border border-rose-900/50 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col max-h-[90vh]"
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
       >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-rose-950/60 bg-rose-950/30">
           <div className="flex items-center gap-2.5 text-rose-400">
             <div className="w-8 h-8 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center">
-              <AlertTriangle className="w-4 h-4 text-rose-400" />
+              <AlertTriangle className="w-4 h-4 text-rose-400" aria-hidden="true" />
             </div>
             <div>
-              <h3 className="font-semibold text-slate-100 text-sm">Delete Source</h3>
+              <h3 id={titleId} className="font-semibold text-slate-100 text-sm">Delete Source</h3>
               <p className="text-[11px] text-rose-300/80">Permanent removal of publication configuration</p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onCancel}
             disabled={deletionState === 'DELETING'}
-            className="text-slate-400 hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-800 transition disabled:opacity-50"
+            aria-label="Close dialog"
+            className="text-slate-400 hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-800 transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 

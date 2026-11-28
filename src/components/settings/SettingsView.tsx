@@ -13,8 +13,12 @@ import {
   Loader2,
   Store,
   AlertTriangle,
+  Sun,
+  Moon,
+  Palette,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { useTheme } from '../../context/ThemeContext';
 import { getMergedCanonicalCompanies } from '../../services/canonicalEntities';
 import {
   getPrimaryCompany,
@@ -59,6 +63,7 @@ export const SettingsView: React.FC = () => {
     notify,
     canManage,
   } = useApp();
+  const { theme, setTheme } = useTheme();
 
   const allCompanies = useMemo(() => getMergedCanonicalCompanies(companies), [companies]);
   const primaryCompany = useMemo(() => getPrimaryCompany(companies, settings), [companies, settings]);
@@ -157,44 +162,54 @@ export const SettingsView: React.FC = () => {
       />
 
       {/* Settings Navigation Tabs */}
-      <div className="flex border-b border-slate-800 gap-2 overflow-x-auto pb-1">
+      <div
+        role="tablist"
+        aria-label="Settings sections"
+        className="flex border-b border-slate-800 gap-2 overflow-x-auto pb-1"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={activeSection === 'general'}
           onClick={() => handleNavigateSection('general')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-t-lg transition border-b-2 cursor-pointer ${
+          className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-t-lg transition border-b-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
             activeSection === 'general'
               ? 'border-indigo-500 text-indigo-400 bg-slate-900/80 shadow-xs'
               : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'
           }`}
         >
-          <Building2 className="w-4 h-4" />
+          <Building2 className="w-4 h-4" aria-hidden="true" />
           General & Competitor Sets
         </button>
 
         <button
           type="button"
+          role="tab"
+          aria-selected={activeSection === 'retail-sources'}
           onClick={() => handleNavigateSection('retail-sources')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-t-lg transition border-b-2 cursor-pointer ${
+          className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-t-lg transition border-b-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
             activeSection === 'retail-sources'
               ? 'border-indigo-500 text-indigo-400 bg-slate-900/80 shadow-xs'
               : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'
           }`}
         >
-          <Store className="w-4 h-4" />
+          <Store className="w-4 h-4" aria-hidden="true" />
           <span>Retail Sources (Public • Kotsovolos • Plaisio)</span>
         </button>
 
         {canManage && (
           <button
             type="button"
+            role="tab"
+            aria-selected={activeSection === 'backfill'}
             onClick={() => handleNavigateSection('backfill')}
-            className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-t-lg transition border-b-2 cursor-pointer ${
+            className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-t-lg transition border-b-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
               activeSection === 'backfill'
                 ? 'border-indigo-500 text-indigo-400 bg-slate-900/80 shadow-xs'
                 : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'
             }`}
           >
-            <Database className="w-4 h-4" />
+            <Database className="w-4 h-4" aria-hidden="true" />
             Historical Backfill
           </button>
         )}
@@ -402,8 +417,56 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Column: Target Governance & System Diagnostics Shortcut */}
+        {/* Right Column: Appearance, Target Governance & Danger Zone */}
         <div className="space-y-6">
+          {/* Appearance & Theme Preference */}
+          <div className="p-5 bg-slate-900 border border-slate-800 rounded-xl space-y-3.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100 uppercase tracking-wide flex items-center gap-2">
+                <Palette className="w-4 h-4 text-indigo-400" aria-hidden="true" />
+                Appearance & Theme
+              </h3>
+              <SemanticBadge variant="info">{theme === 'dark' ? 'DARK' : 'LIGHT'}</SemanticBadge>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Switch between Signalyn Dark and Light themes. Your display preference is saved locally on this device.
+            </p>
+            <div
+              role="radiogroup"
+              aria-label="Interface theme"
+              className="grid grid-cols-2 gap-2"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={theme === 'dark'}
+                onClick={() => setTheme('dark')}
+                className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                  theme === 'dark'
+                    ? 'bg-indigo-600/15 border-indigo-500/60 text-indigo-300'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5" aria-hidden="true" />
+                Dark Theme
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={theme === 'light'}
+                onClick={() => setTheme('light')}
+                className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                  theme === 'light'
+                    ? 'bg-indigo-600/15 border-indigo-500/60 text-indigo-300'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5" aria-hidden="true" />
+                Light Theme
+              </button>
+            </div>
+          </div>
+
           <div className="p-5 bg-slate-900 border border-slate-800 rounded-xl space-y-4">
             <h3 className="text-sm font-semibold text-slate-100 uppercase tracking-wide flex items-center gap-2">
               <Building2 className="w-4 h-4 text-indigo-400" />

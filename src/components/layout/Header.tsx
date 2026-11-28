@@ -12,8 +12,11 @@ import {
   Activity,
   ChevronDown,
   SlidersHorizontal,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { useTheme } from '../../context/ThemeContext';
 import { DESIGN_TOKENS } from '../../styles/designTokens';
 import { computeReconciledSourceKpiCounts } from '../../utils/dataIntegrityContracts';
 
@@ -42,6 +45,7 @@ export const Header: React.FC<{
     signInWithGoogle,
     logout,
   } = useApp();
+  const { theme, isDark, toggleTheme } = useTheme();
 
   const [showAuthMenu, setShowAuthMenu] = useState(false);
   const [showOperationsMenu, setShowOperationsMenu] = useState(false);
@@ -435,16 +439,35 @@ export const Header: React.FC<{
                 )}
               </div>
 
-              {/* Quick Navigation Links */}
+              {/* Quick Navigation & Theme Controls */}
               <div className="space-y-1 border-b border-slate-800 pb-2">
                 <button
                   type="button"
                   role="menuitem"
+                  onClick={toggleTheme}
+                  aria-label={`Switch to ${isDark ? 'Light' : 'Dark'} theme`}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs text-slate-300 hover:text-slate-100 hover:bg-slate-800 rounded-lg transition cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {isDark ? (
+                      <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                    ) : (
+                      <Moon className="w-3.5 h-3.5 text-indigo-400" aria-hidden="true" />
+                    )}
+                    <span>Appearance</span>
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {theme === 'dark' ? 'Dark' : 'Light'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
                   onClick={() => handleOpenSettings('#general')}
-                  className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition cursor-pointer"
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs text-slate-300 hover:text-slate-100 hover:bg-slate-800 rounded-lg transition cursor-pointer"
                 >
                   <span>Target &amp; Settings</span>
-                  <span className="text-[10px] font-mono text-slate-400">{globalTargetName}</span>
+                  <span className="text-[11px] font-mono text-slate-400">{globalTargetName}</span>
                 </button>
                 {canManage && (
                   <button
@@ -454,7 +477,7 @@ export const Header: React.FC<{
                     className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs text-emerald-300 hover:text-emerald-200 hover:bg-emerald-950/30 rounded-lg transition cursor-pointer"
                   >
                     <span>System Diagnostics</span>
-                    <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                    <span className="text-[10px] font-mono font-semibold uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                       ADMIN
                     </span>
                   </button>

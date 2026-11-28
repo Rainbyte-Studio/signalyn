@@ -430,8 +430,8 @@ export const ArticleIntelligenceModal: React.FC<ArticleIntelligenceModalProps> =
                           </p>
 
                           {sig.evidence && (
-                            <div className="p-2.5 bg-slate-900/90 border-l-2 border-indigo-500 rounded-r-lg flex items-start gap-2 text-[11px] text-slate-400 italic">
-                              <Quote className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
+                            <div className="p-2.5 bg-slate-900/90 border border-slate-800 rounded-lg flex items-start gap-2 text-[11px] text-slate-400 italic">
+                              <Quote className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" aria-hidden="true" />
                               <span>"{sig.evidence}"</span>
                             </div>
                           )}
@@ -569,7 +569,7 @@ export const ArticleIntelligenceModal: React.FC<ArticleIntelligenceModalProps> =
               </div>
             ) : (
               <div className="p-12 text-center space-y-4 bg-slate-950/40 border border-slate-800 rounded-xl">
-                <Sparkles className="w-10 h-10 text-indigo-400 mx-auto animate-pulse" />
+                <Sparkles className="w-10 h-10 text-indigo-400 mx-auto" aria-hidden="true" />
                 <div className="space-y-1">
                   <h3 className="text-base font-bold text-slate-100">
                     {article.processingStatus === 'FAILED'

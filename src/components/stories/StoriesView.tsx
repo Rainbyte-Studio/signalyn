@@ -444,7 +444,7 @@ const StoryCard: React.FC<StoryCardProps> = ({ story, isSelected = false, onClea
               <span className="text-[10px] font-mono uppercase text-slate-400 block font-semibold">
                 Auditable Development Chronology:
               </span>
-              <div className="space-y-2 relative border-l-2 border-indigo-500/30 pl-4 ml-2">
+              <div className="space-y-2 relative border-l border-indigo-500/40 pl-4 ml-2">
                 {(story.timeline && story.timeline.length > 0 ? story.timeline : [
                   {
                     id: 'init',

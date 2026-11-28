@@ -41,6 +41,7 @@ import {
   Button,
   SelectControl,
 } from '../common/DesignSystem';
+import { CHART_SERIES_TOKENS } from '../../styles/designTokens';
 
 type MatrixSortField = 'mentions' | 'mentionsShareSov' | 'coverageRatioSov' | 'companyName';
 type MatrixSortOrder = 'asc' | 'desc';
@@ -181,7 +182,7 @@ export const AnalyticsView: React.FC = () => {
         count: dist['SMARTPHONE'] || 0,
         visibilityNote: `${topCompetitor?.companyName || '—'}, Apple, ${primaryCompanyName}`,
         accentClass: 'text-indigo-300 border-indigo-500/30 bg-indigo-500/10',
-        barColor: '#6366F1',
+        barColor: CHART_SERIES_TOKENS.smartphones,
       },
       {
         id: 'WEARABLE',
@@ -189,7 +190,7 @@ export const AnalyticsView: React.FC = () => {
         count: dist['WEARABLE'] || 0,
         visibilityNote: huawei?.mentions ? `${primaryCompanyName}, Garmin, Apple` : 'Apple, Garmin, Samsung',
         accentClass: 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10',
-        barColor: '#06B6D4',
+        barColor: CHART_SERIES_TOKENS.wearables,
       },
       {
         id: 'AUDIO',
@@ -197,7 +198,7 @@ export const AnalyticsView: React.FC = () => {
         count: dist['AUDIO'] || 0,
         visibilityNote: `${primaryCompanyName}, Apple, Samsung`,
         accentClass: 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10',
-        barColor: '#10B981',
+        barColor: CHART_SERIES_TOKENS.audio,
       },
       {
         id: 'TABLET',
@@ -205,7 +206,7 @@ export const AnalyticsView: React.FC = () => {
         count: dist['TABLET'] || 0,
         visibilityNote: `Apple, Samsung, ${primaryCompanyName}`,
         accentClass: 'text-purple-300 border-purple-500/30 bg-purple-500/10',
-        barColor: '#A855F7',
+        barColor: CHART_SERIES_TOKENS.tablets,
       },
     ];
 

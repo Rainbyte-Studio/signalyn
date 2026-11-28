@@ -5,8 +5,22 @@
  * form & filter controls, semantic badges, data table wrappers, and chart containers.
  */
 
-import React from 'react';
-import { Search, Loader2 } from 'lucide-react';
+import React, { useEffect, useId } from 'react';
+import {
+  Search,
+  Loader2,
+  CheckCircle2,
+  Activity,
+  Clock,
+  PauseCircle,
+  AlertTriangle,
+  XCircle,
+  HelpCircle,
+  X,
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
 import {
   DESIGN_TOKENS,
   CardDensityVariant,
@@ -14,6 +28,8 @@ import {
   ButtonSize,
   SemanticStatusVariant,
   SEMANTIC_BADGE_STYLES,
+  OperationalStatus,
+  OPERATIONAL_STATUS_MAP,
 } from '../../styles/designTokens';
 
 /* ============================================================================
@@ -486,6 +502,8 @@ const BUTTON_VARIANT_CLASSES: Record<ButtonVariant, string> = {
     'bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-500/40 shadow-xs',
   secondary:
     'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700',
+  tertiary:
+    'bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 border border-indigo-500/30',
   outline:
     'bg-slate-900/90 hover:bg-slate-800 text-slate-200 border border-slate-700/90 hover:border-slate-600',
   ghost:
@@ -780,3 +798,632 @@ export const ChartCard: React.FC<ChartCardProps> = ({
     )}
   </div>
 );
+
+/* ============================================================================
+ * G. DESIGN CONSTITUTION v1.0 EXTENDED SHARED PRIMITIVES
+ * ========================================================================== */
+
+export const WorkspaceHeader = PageHeader;
+export const Badge = SemanticBadge;
+
+export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
+  density?: CardDensityVariant;
+  interactive?: boolean;
+}
+
+export const Card: React.FC<CardProps> = ({
+  density = 'standard',
+  interactive = false,
+  className = '',
+  children,
+  ...rest
+}) => (
+  <div
+    className={`${DESIGN_TOKENS.cardPadding[density]} bg-slate-900 border border-slate-800 rounded-xl ${
+      interactive ? 'hover:border-slate-700 transition-colors' : ''
+    } ${className}`.trim()}
+    {...rest}
+  >
+    {children}
+  </div>
+);
+
+export interface IconButtonProps
+  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label'> {
+  'aria-label': string;
+  size?: 'sm' | 'md';
+  variant?: 'default' | 'ghost' | 'destructive';
+}
+
+export const IconButton: React.FC<IconButtonProps> = ({
+  size = 'md',
+  variant = 'default',
+  className = '',
+  type = 'button',
+  children,
+  ...rest
+}) => {
+  const variantClasses =
+    variant === 'ghost'
+      ? 'bg-transparent hover:bg-slate-800/80 text-slate-400 hover:text-slate-100 border border-transparent'
+      : variant === 'destructive'
+      ? 'bg-rose-950/50 hover:bg-rose-900/60 text-rose-300 border border-rose-800/60'
+      : 'bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-slate-100 border border-slate-800 hover:border-slate-700';
+
+  const sizeClasses = size === 'sm' ? 'h-8 w-8 rounded-lg' : 'h-9 w-9 rounded-lg';
+
+  return (
+    <button
+      type={type}
+      className={`inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${DESIGN_TOKENS.colors.border.focus} ${variantClasses} ${sizeClasses} ${className}`.trim()}
+      {...rest}
+    >
+      {children}
+    </button>
+  );
+};
+
+export interface StatusIndicatorProps {
+  status: OperationalStatus;
+  label?: string;
+  compact?: boolean;
+  boxed?: boolean;
+  className?: string;
+}
+
+export const StatusIndicator: React.FC<StatusIndicatorProps> = ({
+  status,
+  label,
+  compact = false,
+  boxed = false,
+  className = '',
+}) => {
+  const cfg = OPERATIONAL_STATUS_MAP[status] || OPERATIONAL_STATUS_MAP.unknown;
+  const iconClass = compact ? 'w-3.5 h-3.5 shrink-0' : 'w-4 h-4 shrink-0';
+
+  const renderIcon = () => {
+    switch (cfg.iconType) {
+      case 'check':
+        return <CheckCircle2 className={iconClass} aria-hidden="true" />;
+      case 'activity':
+        return <Activity className={iconClass} aria-hidden="true" />;
+      case 'clock':
+        return <Clock className={iconClass} aria-hidden="true" />;
+      case 'pause':
+        return <PauseCircle className={iconClass} aria-hidden="true" />;
+      case 'alert':
+        return <AlertTriangle className={iconClass} aria-hidden="true" />;
+      case 'error':
+        return <XCircle className={iconClass} aria-hidden="true" />;
+      default:
+        return <HelpCircle className={iconClass} aria-hidden="true" />;
+    }
+  };
+
+  if (boxed) {
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium whitespace-nowrap shrink-0 ${cfg.surfaceClass} ${className}`.trim()}
+      >
+        {renderIcon()}
+        <span>{label ?? cfg.label}</span>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${cfg.textClass} ${className}`.trim()}
+    >
+      {renderIcon()}
+      <span>{label ?? cfg.label}</span>
+    </span>
+  );
+};
+
+export interface FormFieldProps {
+  label: React.ReactNode;
+  htmlFor?: string;
+  required?: boolean;
+  helpText?: React.ReactNode;
+  error?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}
+
+export const FormField: React.FC<FormFieldProps> = ({
+  label,
+  htmlFor,
+  required = false,
+  helpText,
+  error,
+  children,
+  className = '',
+}) => (
+  <div className={`space-y-1.5 ${className}`.trim()}>
+    <label htmlFor={htmlFor} className={`block ${DESIGN_TOKENS.typography.formLabel}`}>
+      <span>{label}</span>
+      {required && (
+        <span className="text-rose-400 ml-1" aria-hidden="true">
+          *
+        </span>
+      )}
+    </label>
+    {children}
+    {error ? (
+      <p role="alert" className="text-xs text-rose-400 leading-snug">
+        {error}
+      </p>
+    ) : (
+      helpText && <p className="text-xs text-slate-400 leading-snug">{helpText}</p>
+    )}
+  </div>
+);
+
+export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
+  hasError?: boolean;
+}
+
+export const Input: React.FC<InputProps> = ({
+  hasError = false,
+  className = '',
+  ...rest
+}) => (
+  <input
+    aria-invalid={hasError || undefined}
+    className={`w-full min-h-[38px] px-3 py-2 bg-slate-950 border ${
+      hasError ? 'border-rose-500/70' : 'border-slate-800 focus:border-indigo-500'
+    } rounded-lg text-sm text-slate-100 placeholder-slate-500 focus:outline-none transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${className}`.trim()}
+    {...rest}
+  />
+);
+
+export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+  hasError?: boolean;
+}
+
+export const Textarea: React.FC<TextareaProps> = ({
+  hasError = false,
+  className = '',
+  ...rest
+}) => (
+  <textarea
+    aria-invalid={hasError || undefined}
+    className={`w-full px-3 py-2 bg-slate-950 border ${
+      hasError ? 'border-rose-500/70' : 'border-slate-800 focus:border-indigo-500'
+    } rounded-lg text-sm text-slate-100 placeholder-slate-500 focus:outline-none transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${className}`.trim()}
+    {...rest}
+  />
+);
+
+export interface CheckboxProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> {
+  label: React.ReactNode;
+  description?: React.ReactNode;
+}
+
+export const Checkbox: React.FC<CheckboxProps> = ({
+  label,
+  description,
+  id,
+  className = '',
+  ...rest
+}) => {
+  const autoId = useId();
+  const inputId = id ?? autoId;
+  return (
+    <label
+      htmlFor={inputId}
+      className={`inline-flex items-start gap-2.5 cursor-pointer select-none ${className}`.trim()}
+    >
+      <input
+        id={inputId}
+        type="checkbox"
+        className="mt-0.5 h-4 w-4 rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+        {...rest}
+      />
+      <span className="space-y-0.5">
+        <span className="block text-xs font-medium text-slate-200">{label}</span>
+        {description && <span className="block text-xs text-slate-400">{description}</span>}
+      </span>
+    </label>
+  );
+};
+
+export interface SwitchProps {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+  description?: string;
+  disabled?: boolean;
+  className?: string;
+}
+
+export const Switch: React.FC<SwitchProps> = ({
+  checked,
+  onChange,
+  label,
+  description,
+  disabled = false,
+  className = '',
+}) => (
+  <div className={`flex items-center justify-between gap-3 ${className}`.trim()}>
+    <div className="min-w-0">
+      <span className="block text-xs font-medium text-slate-200">{label}</span>
+      {description && <span className="block text-xs text-slate-400 mt-0.5">{description}</span>}
+    </div>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+        checked ? 'bg-indigo-600 border-indigo-500' : 'bg-slate-800 border-slate-700'
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+          checked ? 'translate-x-5' : 'translate-x-1'
+        }`}
+      />
+    </button>
+  </div>
+);
+
+export interface TabItem<T extends string> {
+  id: T;
+  label: React.ReactNode;
+  icon?: React.ReactNode;
+  count?: number;
+}
+
+export interface TabsProps<T extends string> {
+  items: TabItem<T>[];
+  activeId: T;
+  onChange: (id: T) => void;
+  ariaLabel: string;
+  className?: string;
+}
+
+export function Tabs<T extends string>({
+  items,
+  activeId,
+  onChange,
+  ariaLabel,
+  className = '',
+}: TabsProps<T>) {
+  return (
+    <div
+      role="tablist"
+      aria-label={ariaLabel}
+      className={`flex items-center gap-1 border-b border-slate-800 overflow-x-auto ${className}`.trim()}
+    >
+      {items.map((item) => {
+        const isActive = item.id === activeId;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={isActive}
+            onClick={() => onChange(item.id)}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isActive
+                ? 'border-indigo-500 text-indigo-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200 hover:border-slate-700'
+            }`}
+          >
+            {item.icon && <span className="shrink-0">{item.icon}</span>}
+            <span>{item.label}</span>
+            {typeof item.count === 'number' && (
+              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                ({item.count})
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export interface ModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  footer?: React.ReactNode;
+  children: React.ReactNode;
+  disableClose?: boolean;
+}
+
+export const Modal: React.FC<ModalProps> = ({
+  isOpen,
+  onClose,
+  title,
+  subtitle,
+  size = 'md',
+  footer,
+  children,
+  disableClose = false,
+}) => {
+  const titleId = useId();
+
+  useEffect(() => {
+    if (!isOpen || disableClose) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, disableClose, onClose]);
+
+  if (!isOpen) return null;
+
+  const sizeClass =
+    size === 'sm'
+      ? 'max-w-md'
+      : size === 'lg'
+      ? 'max-w-2xl'
+      : size === 'xl'
+      ? 'max-w-4xl'
+      : 'max-w-lg';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !disableClose) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={`w-full ${sizeClass} bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]`}
+      >
+        <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-slate-800 shrink-0">
+          <div className="min-w-0 space-y-0.5">
+            <h3 id={titleId} className="text-base font-semibold text-slate-100 tracking-tight">
+              {title}
+            </h3>
+            {subtitle && <p className="text-xs text-slate-400">{subtitle}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={disableClose}
+            aria-label="Close dialog"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="p-5 overflow-y-auto flex-1 min-h-0">{children}</div>
+
+        {footer && (
+          <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-950/50 flex flex-wrap items-center justify-end gap-2.5 shrink-0">
+            {footer}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export interface ConfirmationDialogProps {
+  isOpen: boolean;
+  title: string;
+  description: React.ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  isProcessing?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+  children?: React.ReactNode;
+}
+
+export const ConfirmationDialog: React.FC<ConfirmationDialogProps> = ({
+  isOpen,
+  title,
+  description,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  destructive = false,
+  isProcessing = false,
+  onConfirm,
+  onCancel,
+  children,
+}) => (
+  <Modal
+    isOpen={isOpen}
+    onClose={onCancel}
+    title={title}
+    size="sm"
+    disableClose={isProcessing}
+    footer={
+      <>
+        <Button variant="secondary" size="md" onClick={onCancel} disabled={isProcessing}>
+          {cancelLabel}
+        </Button>
+        <Button
+          variant={destructive ? 'destructive' : 'primary'}
+          size="md"
+          onClick={onConfirm}
+          isLoading={isProcessing}
+        >
+          {confirmLabel}
+        </Button>
+      </>
+    }
+  >
+    <div className="space-y-3">
+      <div className="text-sm text-slate-300 leading-relaxed">{description}</div>
+      {children}
+    </div>
+  </Modal>
+);
+
+export interface ErrorStateCardProps {
+  title: React.ReactNode;
+  description: React.ReactNode;
+  detail?: React.ReactNode;
+  onRetry?: () => void;
+  retryLabel?: string;
+  className?: string;
+}
+
+export const ErrorStateCard: React.FC<ErrorStateCardProps> = ({
+  title,
+  description,
+  detail,
+  onRetry,
+  retryLabel = 'Retry',
+  className = '',
+}) => (
+  <div
+    role="alert"
+    className={`p-5 rounded-xl bg-rose-950/20 border border-rose-500/30 flex flex-col sm:flex-row sm:items-start justify-between gap-4 ${className}`.trim()}
+  >
+    <div className="flex items-start gap-3 min-w-0">
+      <XCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+      <div className="space-y-1 min-w-0">
+        <h4 className="text-sm font-semibold text-slate-100">{title}</h4>
+        <p className="text-xs text-slate-300 leading-relaxed">{description}</p>
+        {detail && (
+          <p className="text-xs font-mono text-rose-300/90 break-words pt-0.5">{detail}</p>
+        )}
+      </div>
+    </div>
+    {onRetry && (
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={onRetry}
+        leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+      >
+        {retryLabel}
+      </Button>
+    )}
+  </div>
+);
+
+export interface LoadingSkeletonProps {
+  variant?: 'card' | 'table' | 'metrics';
+  rows?: number;
+  className?: string;
+}
+
+export const LoadingSkeleton: React.FC<LoadingSkeletonProps> = ({
+  variant = 'card',
+  rows = 3,
+  className = '',
+}) => {
+  if (variant === 'metrics') {
+    return (
+      <div
+        aria-busy="true"
+        aria-label="Loading metrics"
+        className={`grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 ${className}`.trim()}
+      >
+        {Array.from({ length: rows }).map((_, i) => (
+          <div
+            key={i}
+            className="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3 animate-pulse"
+          >
+            <div className="h-3 w-28 rounded bg-slate-800" />
+            <div className="h-7 w-20 rounded bg-slate-800" />
+            <div className="h-3 w-36 rounded bg-slate-800/70" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (variant === 'table') {
+    return (
+      <div
+        aria-busy="true"
+        aria-label="Loading table data"
+        className={`rounded-xl bg-slate-900 border border-slate-800 divide-y divide-slate-800/80 ${className}`.trim()}
+      >
+        {Array.from({ length: rows }).map((_, i) => (
+          <div key={i} className="px-4 py-3.5 flex items-center justify-between gap-4 animate-pulse">
+            <div className="h-3.5 w-1/3 rounded bg-slate-800" />
+            <div className="h-3.5 w-1/4 rounded bg-slate-800/70" />
+            <div className="h-3.5 w-16 rounded bg-slate-800/60" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      aria-busy="true"
+      aria-label="Loading content"
+      className={`p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3 animate-pulse ${className}`.trim()}
+    >
+      <div className="h-4 w-48 rounded bg-slate-800" />
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className="h-3 w-full rounded bg-slate-800/70" />
+      ))}
+    </div>
+  );
+};
+
+export interface PaginationBarProps {
+  page: number;
+  totalPages: number;
+  totalItems?: number;
+  onPageChange: (nextPage: number) => void;
+  className?: string;
+}
+
+export const PaginationBar: React.FC<PaginationBarProps> = ({
+  page,
+  totalPages,
+  totalItems,
+  onPageChange,
+  className = '',
+}) => (
+  <nav
+    aria-label="Pagination"
+    className={`flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400 ${className}`.trim()}
+  >
+    <span className="font-mono tabular-nums">
+      Page <strong className="text-slate-200">{page}</strong> of{' '}
+      <strong className="text-slate-200">{Math.max(1, totalPages)}</strong>
+      {typeof totalItems === 'number' && ` · ${totalItems.toLocaleString()} items`}
+    </span>
+    <div className="flex items-center gap-2">
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={page <= 1}
+        onClick={() => onPageChange(page - 1)}
+        leftIcon={<ChevronLeft className="w-3.5 h-3.5" />}
+      >
+        Previous
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={page >= totalPages}
+        onClick={() => onPageChange(page + 1)}
+        rightIcon={<ChevronRight className="w-3.5 h-3.5" />}
+      >
+        Next
+      </Button>
+    </div>
+  </nav>
+);
+

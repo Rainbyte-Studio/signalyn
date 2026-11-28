@@ -737,7 +737,7 @@ export const SourcesManager: React.FC = () => {
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/30"
                               title={resolved.summaryReason}
                             >
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                              <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" aria-hidden="true" />
                               HEALTHY
                             </span>
                           );
