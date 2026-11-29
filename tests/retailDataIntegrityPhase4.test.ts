@@ -8,7 +8,7 @@ import { matchOfferToCatalog, normalizeGtin } from '../src/server/retail/product
 import { getRetailOfferHistory, linkRetailVariantToStrategicProduct, persistRetailObservation, resolveMatchReview, retailDailyObservationId } from '../src/server/retail/retailPipelineService';
 import { auditProductDuplicates } from '../src/server/retail/productDeduplicationService';
 import { ingestDiscoveredProducts } from '../src/server/retail/productDiscoveryEngine';
-import { isComparableRetailOffer } from '../src/utils/dataIntegrityContracts';
+import { isComparableRetailHistory, isComparableRetailOffer, retailDateDaysEarlier } from '../src/utils/dataIntegrityContracts';
 import type { RetailOffer, RetailMatchReview, RetailPriceHistoryEntry, RetailProduct } from '../src/types/retailPrice';
 
 const variant: RetailProduct = {
@@ -89,6 +89,10 @@ test('emulator commits offer, review and observations atomically across independ
     isAvailable: true, stockStatus: 'IN_STOCK', priceSourceType: 'LIVE_SCRAPED',
     observationStatus: 'LIVE_VERIFIED', isLiveVerified: true,
   };
+  assert.equal(isComparableRetailHistory(observation), false);
+  assert.equal(isComparableRetailHistory({ ...observation, comparisonScope: 'FIRST_PARTY_NEW_STANDALONE_VAT_INCLUDED' }), true);
+  assert.equal(retailDateDaysEarlier('2026-11-01', 1), '2026-10-31');
+  assert.equal(retailDateDaysEarlier('2026-11-01', 7), '2026-10-25');
   const comparable = { ...offer, vatTreatment: 'VAT_INCLUDED' as const, offerScope: 'FIRST_PARTY' as const, condition: 'NEW', bundle: 'STANDALONE', canonicalProductId: retail.id, matchConfidence: 'EXACT' as const };
   const now = Date.parse('2026-11-02T10:00:00Z');
   assert.equal(isComparableRetailOffer(comparable, now), true);

@@ -36,6 +36,17 @@ export function getRetailObservationFreshness(
 }
 
 /** Current live offer is eligible for a cross-retailer price comparison. */
+export function isComparableRetailHistory(entry: RetailPriceHistoryEntry): boolean {
+  return entry.isLiveVerified === true && entry.priceSourceType === 'LIVE_SCRAPED' &&
+    entry.observationStatus === 'LIVE_VERIFIED' && entry.currency === 'EUR' && entry.isAvailable &&
+    entry.comparisonScope === 'FIRST_PARTY_NEW_STANDALONE_VAT_INCLUDED' && !!entry.offerId;
+}
+
+export function retailDateDaysEarlier(date: string, days: number): string | undefined {
+  const midnight = Date.parse(date + 'T00:00:00Z');
+  return Number.isFinite(midnight) ? new Date(midnight - days * 86400000).toISOString().slice(0, 10) : undefined;
+}
+
 export function hasComparableRetailScope(offer: RetailOffer): boolean {
   return offer.currency === 'EUR' && offer.vatTreatment === 'VAT_INCLUDED' &&
     offer.offerScope === 'FIRST_PARTY' && !offer.sellerId && offer.condition === 'NEW' && offer.bundle === 'STANDALONE';
@@ -471,10 +482,10 @@ export function evaluateProductPriceComparisonSemantics(params: {
       h.priceCents > 0
   );
   const liveHistory = prodHistory
-    .filter((h) => h.isLiveVerified === true && h.observationStatus === 'LIVE_VERIFIED')
+    .filter(isComparableRetailHistory)
     .sort((a, b) => a.dateAthens.localeCompare(b.dateAthens));
   const pilotHistory = prodHistory
-    .filter((h) => !h.isLiveVerified || h.priceSourceType === 'SEEDED_PILOT')
+    .filter((h) => h.isLiveVerified === false && h.priceSourceType === 'SEEDED_PILOT')
     .sort((a, b) => a.dateAthens.localeCompare(b.dateAthens));
 
   // Resolve latest live timestamp & date
@@ -549,17 +560,18 @@ export function evaluateProductPriceComparisonSemantics(params: {
         byDate.set(e.dateAthens, e);
       }
       const sortedDates = Array.from(byDate.keys()).sort();
-      if (sortedDates.length >= 2) {
-        const latestEntry = byDate.get(sortedDates[sortedDates.length - 1])!;
-        const priorEntry = byDate.get(sortedDates[sortedDates.length - 2])!;
-        const diff = latestEntry.priceCents - priorEntry.priceCents;
-        if (liveDelta24hCents === null || Math.abs(diff) > Math.abs(liveDelta24hCents)) {
-          liveDelta24hCents = diff;
-        }
-        const firstEntry = byDate.get(sortedDates[0])!;
-        liveDelta7dCents = latestEntry.priceCents - priorEntry.priceCents;
-        liveDelta30dCents = latestEntry.priceCents - firstEntry.priceCents;
+      const latestEntry = byDate.get(sortedDates.at(-1) ?? '');
+      if (!latestEntry || getRetailObservationFreshness(latestEntry.recordedAt, referenceTimeMs) !== 'CURRENT') continue;
+      const delta = (days: number) => {
+        const earlier = byDate.get(retailDateDaysEarlier(latestEntry.dateAthens, days) ?? '');
+        return earlier ? latestEntry.priceCents - earlier.priceCents : null;
+      };
+      const diff = delta(1);
+      if (diff !== null && (liveDelta24hCents === null || Math.abs(diff) > Math.abs(liveDelta24hCents))) {
+        liveDelta24hCents = diff;
       }
+      liveDelta7dCents ??= delta(7);
+      liveDelta30dCents ??= delta(30);
     }
   } else if (hasLiveOffer) {
     if (item.livePriceDelta24hCents !== undefined) {

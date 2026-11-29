@@ -46,7 +46,7 @@ import { getMergedCanonicalProducts, normalizeEntityKey } from '../../services/c
 import { productVerificationStatus } from '../../services/productAuditRegistry';
 import { normalizeBrand } from './brandNormalizer';
 import type { Product } from '../../types';
-import { hasComparableRetailScope, isComparableRetailOffer } from '../../utils/dataIntegrityContracts';
+import { getRetailObservationFreshness, hasComparableRetailScope, isComparableRetailHistory, isComparableRetailOffer, retailDateDaysEarlier } from '../../utils/dataIntegrityContracts';
 import { getRetailSourceConfigs } from './retailSourceService';
 
 // In-memory fallback cache to guarantee responsive data serving and testability
@@ -887,10 +887,7 @@ function buildTrackedProducts(allOffers: RetailOffer[], allHistory: RetailPriceH
 
     // 6. Strictly Separated Price Movements: Live Verified vs. Seeded Pilot Baseline
     const prodHist = allHistory.filter((h) => h.canonicalProductId === product.id && h.priceCents > 0);
-    const liveHist = prodHist.filter(
-      (h) => h.isLiveVerified === true && h.priceSourceType === 'LIVE_SCRAPED' && h.observationStatus === 'LIVE_VERIFIED' &&
-        h.comparisonScope === 'FIRST_PARTY_NEW_STANDALONE_VAT_INCLUDED' && h.currency === 'EUR' && h.isAvailable
-    );
+    const liveHist = prodHist.filter(isComparableRetailHistory);
     const pilotHist = prodHist.filter(
       (h) => h.isLiveVerified === false && h.priceSourceType === 'SEEDED_PILOT'
     );
@@ -932,20 +929,19 @@ function buildTrackedProducts(allOffers: RetailOffer[], allHistory: RetailPriceH
         byDate.set(e.dateAthens, e);
       }
       const sortedDates = Array.from(byDate.keys()).sort();
-      if (sortedDates.length >= 2) {
-        const latestEntry = byDate.get(sortedDates[sortedDates.length - 1])!;
-        const priorEntry = byDate.get(sortedDates[sortedDates.length - 2])!;
-        const firstEntry = byDate.get(sortedDates[0])!;
-        const diff24 = latestEntry.priceCents - priorEntry.priceCents;
-        const diff30 = latestEntry.priceCents - firstEntry.priceCents;
-
-        if (liveDelta24 === null || Math.abs(diff24) > Math.abs(liveDelta24)) {
-          liveDelta24 = diff24;
-          liveDelta7 = diff24;
-          liveDelta30 = diff30;
-          livePriceMovementObservedAt = latestEntry.recordedAt || `${latestEntry.dateAthens}T10:00:00.000Z`;
-        }
+      const latestEntry = byDate.get(sortedDates.at(-1) ?? '');
+      if (!latestEntry || getRetailObservationFreshness(latestEntry.recordedAt) !== 'CURRENT') continue;
+      const delta = (days: number) => {
+        const earlier = byDate.get(retailDateDaysEarlier(latestEntry.dateAthens, days) ?? '');
+        return earlier ? latestEntry.priceCents - earlier.priceCents : null;
+      };
+      const diff = delta(1);
+      if (diff !== null && (liveDelta24 === null || Math.abs(diff) > Math.abs(liveDelta24))) {
+        liveDelta24 = diff;
+        livePriceMovementObservedAt = latestEntry.recordedAt;
       }
+      liveDelta7 ??= delta(7);
+      liveDelta30 ??= delta(30);
     }
 
     const distinctLiveDates = Array.from(new Set(liveHist.map((h) => h.dateAthens))).sort();
