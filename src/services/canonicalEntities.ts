@@ -13,7 +13,8 @@
 
 import { Company, Product } from '../types';
 import { normalizeDeviceCategory } from '../utils/categoryModel';
-import { getProductAuditMetadata } from './productAuditRegistry';
+import { INITIAL_PRODUCTS } from '../repositories/mock/initialData';
+import { getProductAuditMetadata, productEntryTypeFromLevel, productVerificationStatus, validateProductCatalogIntegrity, type ProductIntegrityIssue } from './productAuditRegistry';
 import { normalizeCatalogCategoryDisplay } from '../utils/dataIntegrityContracts';
 
 // ============================================================================
@@ -1036,6 +1037,114 @@ export function getMergedCanonicalCompanies(firestoreCompanies?: Company[]): Com
  * Returns merged canonical products (Static catalog + Firestore products),
  * with Firestore entities overriding or supplementing static seeds by ID.
  */
+export function catalogProductCategoryKey(category: string | undefined): string {
+  const key = normalizeCatalogCategoryDisplay(category).toLowerCase();
+  return key === 'laptop' || key === 'pc' ? 'laptops' : key;
+}
+
+function productIdentityConflict(current: Product, overlay: Product): 'MANUFACTURER_CONFLICT' | 'CATEGORY_CONFLICT' | undefined {
+  if (overlay.companyId && current.companyId !== overlay.companyId) return 'MANUFACTURER_CONFLICT';
+  if (overlay.category && catalogProductCategoryKey(current.category) !== catalogProductCategoryKey(overlay.category)) {
+    return 'CATEGORY_CONFLICT';
+  }
+}
+
+export function inspectCanonicalProductCatalog(persisted: Product[], companies: Company[] = []) {
+  const findings: ProductIntegrityIssue[] = [];
+  const manufacturerIds = new Set(getMergedCanonicalCompanies(companies).map(company => company.id));
+  const add = (product: Product, record: string, rule: string, remediation: string, severity: ProductIntegrityIssue['severity'] = 'ERROR') =>
+    findings.push({ productId: product.id, record, rule, remediation, severity });
+  const bases = new Map(CANONICAL_PRODUCTS_REGISTRY.map(product => [product.id, product]));
+  for (const [source, rows] of [
+    ['static', CANONICAL_PRODUCTS_REGISTRY], ['seed', INITIAL_PRODUCTS], ['persisted', persisted],
+  ] as const) {
+    const seen = new Map<string, Product>();
+    for (const [index, product] of rows.entries()) {
+      const id = typeof product.id === 'string' ? product.id : '';
+      const record = source + ':' + (product.catalogDocumentId || id || '(missing)') + '#' + (index + 1);
+      if (!/^prod-[a-z0-9]+-[a-z0-9_-]+$/.test(id) ||
+          (product.catalogDocumentId && product.catalogDocumentId !== id)) {
+        add(product, record, 'INVALID_RAW_ID', 'Check canonical ID syntax and its stored document key.');
+      }
+      const previous = seen.get(product.id);
+      if (previous) {
+        add(product, record, 'RAW_DUPLICATE_ID', 'Compare duplicate rows in this source before correcting data.');
+        const duplicateConflict = productIdentityConflict(previous, product);
+        if (duplicateConflict) add(product, record, duplicateConflict, 'Resolve the conflicting identities in these duplicate source rows.');
+        if (previous.lifecycle && product.lifecycle && previous.lifecycle !== product.lifecycle) {
+          add(product, record, 'DUPLICATE_LIFECYCLE_CONFLICT', 'Reconcile the conflicting lifecycle claims from the duplicate records.');
+        }
+      } else {
+        seen.set(product.id, product);
+      }
+      if (!manufacturerIds.has(product.companyId)) add(product, record, 'UNKNOWN_MANUFACTURER', 'Link the row to a known canonical manufacturer.');
+      if (typeof product.category !== 'string' || !product.category.trim() || normalizeDeviceCategory(product.category) === 'UNKNOWN') {
+        add(product, record, 'INVALID_CATEGORY', 'Supply a recognized hardware category.');
+      }
+      if (typeof product.name !== 'string' || !product.name.trim()) add(product, record, 'INVALID_NAME', 'Supply a reviewed product name.');
+      if (!Array.isArray(product.aliases) || product.aliases.some(alias => typeof alias !== 'string' || !normalizeEntityKey(alias))) {
+        add(product, record, 'INVALID_ALIAS', 'Review missing or invalid alias values.', 'WARNING');
+      }
+      const seed = bases.get(product.id);
+      const conflict = source !== 'static' && seed ? productIdentityConflict(seed, product) : undefined;
+      if (source === 'persisted' && seed && typeof product.name === 'string' &&
+          normalizeEntityKey(product.name) !== normalizeEntityKey(seed.name)) {
+        add(product, record, 'CANONICAL_NAME_CONFLICT', 'Review the stored name against its canonical identity.');
+      }
+      if (conflict) add(product, record, conflict, 'Resolve the identity conflict before accepting this overlay.');
+      const legacyAudit = getProductAuditMetadata(id);
+      if (source !== 'static' && seed && product.lifecycle && legacyAudit.lifecycle !== 'UNKNOWN' &&
+          product.lifecycle !== legacyAudit.lifecycle && !productVerificationStatus(product).lifecycleVerified) {
+        add(product, record, 'LIFECYCLE_CONFLICT', 'Investigate the differing lifecycle and record a sourced decision.');
+      }
+      if (product.entryType && productEntryTypeFromLevel(product.entityLevel) &&
+          product.entryType !== productEntryTypeFromLevel(product.entityLevel) &&
+          !(product.entryType === 'PLACEHOLDER' && product.entityLevel === 'PRODUCT_FAMILY')) {
+        add(product, record, 'RAW_ENTITY_LEVEL_CONFLICT', 'Reconcile the source entry type and entity level.');
+      }
+    }
+  }
+
+  const products = getMergedCanonicalProducts(persisted);
+  const registry = new Map(products.map(product => [product.id, product]));
+  const aliases = new Map<string, Map<string, Product>>();
+  for (const product of products) {
+    for (const label of [product.name, ...(product.aliases || [])]) {
+      if (typeof label !== 'string') continue;
+      const key = normalizeEntityKey(label);
+      if (!key) continue;
+      const owners = aliases.get(key) || new Map<string, Product>();
+      owners.set(product.id, product);
+      aliases.set(key, owners);
+    }
+    if (product.parentProductId) {
+      const parent = registry.get(product.parentProductId);
+      const validLevel = parent?.entryType === 'PRODUCT_FAMILY'
+        ? product.entryType === 'PRODUCT_SERIES' || product.entryType === 'INDIVIDUAL_MODEL'
+        : parent?.entryType === 'PRODUCT_SERIES' && product.entryType === 'INDIVIDUAL_MODEL';
+      if (!parent || parent.id === product.id || !validLevel || productIdentityConflict(parent, product)) {
+        add(product, product.id, 'INVALID_HIERARCHY', 'Use a broader parent of the same manufacturer and category.');
+      }
+    }
+  }
+  for (const [alias, owners] of aliases) {
+    if (owners.size < 2) continue;
+    for (const product of owners.values()) {
+      const peers = [...owners.values()].filter(other => other.id !== product.id);
+      const sameScope = peers.some(other => !productIdentityConflict(product, other));
+      add(product, product.id, sameScope ? 'ALIAS_COLLISION' : 'AMBIGUOUS_ALIAS',
+        'Alias "' + alias + '" is shared with ' + peers.map(peer => peer.id).join(', ') + '. Review the alias or require identifying context.',
+        sameScope ? 'ERROR' : 'WARNING');
+    }
+  }
+  const report = validateProductCatalogIntegrity(products);
+  findings.push(...report.findings);
+  return { products, report: { ...report, findings, isValid: findings.length === 0,
+    issues: findings.map(finding => finding.record + ': ' + finding.remediation),
+    affectedRecordCount: new Set(findings.map(finding => finding.record.replace(/#\d+$/, ''))).size,
+  } };
+}
+
 export function getMergedCanonicalProducts(firestoreProducts?: Product[]): Product[] {
   const map = new Map<string, Product>();
   for (const p of CANONICAL_PRODUCTS_REGISTRY) {
@@ -1044,7 +1153,7 @@ export function getMergedCanonicalProducts(firestoreProducts?: Product[]): Produ
       ...p,
       category: normalizeCatalogCategoryDisplay(p.category),
       lifecycle: p.lifecycle || auditMeta.lifecycle,
-      entryType: p.entryType || auditMeta.entryType,
+      entryType: p.entryType || productEntryTypeFromLevel(p.entityLevel) || auditMeta.entryType,
       launchDate: p.launchDate || auditMeta.launchDate,
       evidenceType: p.evidenceType || auditMeta.evidenceType,
       evidenceUrl: p.evidenceUrl || auditMeta.evidenceUrl,
@@ -1053,16 +1162,28 @@ export function getMergedCanonicalProducts(firestoreProducts?: Product[]): Produ
     });
   }
   if (firestoreProducts && firestoreProducts.length > 0) {
+    const counts = new Map<string, number>();
+    for (const row of firestoreProducts) {
+      if (row?.id && (!row.catalogDocumentId || row.catalogDocumentId === row.id)) {
+        counts.set(row.id, (counts.get(row.id) || 0) + 1);
+      }
+    }
     for (const p of firestoreProducts) {
-      if (p && p.id) {
+      if (p && typeof p.id === 'string' && /^prod-[a-z0-9]+-[a-z0-9_-]+$/.test(p.id) &&
+          (!p.catalogDocumentId || p.catalogDocumentId === p.id) && counts.get(p.id) === 1) {
         const existing = map.get(p.id);
+        if (existing && (productIdentityConflict(existing, p) ||
+            (typeof p.name === 'string' && normalizeEntityKey(existing.name) !== normalizeEntityKey(p.name)))) continue;
+        if (typeof p.name !== 'string' || !p.name.trim() || typeof p.companyId !== 'string' || !p.companyId.trim() ||
+            typeof p.category !== 'string' || !p.category.trim()) continue;
         const auditMeta = getProductAuditMetadata(p.id);
         map.set(p.id, {
           ...existing,
           ...p,
+          aliases: Array.isArray(p.aliases) ? p.aliases.filter((alias): alias is string => typeof alias === 'string') : existing?.aliases || [],
           category: normalizeCatalogCategoryDisplay(p.category || existing?.category),
           lifecycle: p.lifecycle || existing?.lifecycle || auditMeta.lifecycle,
-          entryType: p.entryType || existing?.entryType || auditMeta.entryType,
+          entryType: p.entryType || productEntryTypeFromLevel(p.entityLevel) || existing?.entryType || auditMeta.entryType,
           launchDate: p.launchDate || existing?.launchDate || auditMeta.launchDate,
           evidenceType: p.evidenceType || existing?.evidenceType || auditMeta.evidenceType,
           evidenceUrl: p.evidenceUrl || existing?.evidenceUrl || auditMeta.evidenceUrl,
@@ -1317,6 +1438,7 @@ export function resolveCompanySafe(
 
 export interface ProductResolutionResult {
   matchedProduct?: Product;
+  ambiguousProductIds?: string[];
   matchedAlias?: string;
   isNonDeviceConcept?: boolean;
   nonDeviceCategory?: NonDeviceCategory;
@@ -1358,99 +1480,38 @@ export function resolveProductSafe(
     }
   }
 
-  // 2. Exact match on Product Name (Category-compatible)
-  for (const product of canonicalProducts) {
-    const prodCategory = normalizeDeviceCategory(product.category || 'OTHER');
-    const isCategoryCompatible =
-      normCategory === 'UNKNOWN' ||
-      normCategory === 'OTHER' ||
-      prodCategory === 'UNKNOWN' ||
-      prodCategory === 'OTHER' ||
-      normCategory === prodCategory;
+  const eligible = canonicalProducts.filter(product => {
+    const category = normalizeDeviceCategory(product.category || 'OTHER');
+    return (!parentCompanyHint || product.companyId === parentCompanyHint) &&
+      (normCategory === 'UNKNOWN' || normCategory === 'OTHER' || category === 'UNKNOWN' || category === 'OTHER' || category === normCategory);
+  });
+  const exact = eligible.flatMap(product => {
+    const nameMatch = normalizeEntityKey(product.name) === normDetected;
+    const alias = nameMatch ? product.name : product.aliases?.find(value => normalizeEntityKey(value) === normDetected);
+    return alias ? [{ matchedProduct: product, matchedAlias: alias, confidence: nameMatch ? 1 : 0.98 }] : [];
+  });
+  if (exact.length > 1) return { confidence: 0, ambiguousProductIds: exact.map(match => match.matchedProduct.id).sort() };
+  if (exact[0]) return exact[0];
 
-    if (!isCategoryCompatible) continue;
-
-    if (normalizeEntityKey(product.name) === normDetected) {
-      return { matchedProduct: product, matchedAlias: product.name, confidence: 1.0 };
-    }
-  }
-
-  // 3. Exact match on Product Aliases (Category-compatible)
-  for (const product of canonicalProducts) {
-    const prodCategory = normalizeDeviceCategory(product.category || 'OTHER');
-    const isCategoryCompatible =
-      normCategory === 'UNKNOWN' ||
-      normCategory === 'OTHER' ||
-      prodCategory === 'UNKNOWN' ||
-      prodCategory === 'OTHER' ||
-      normCategory === prodCategory;
-
-    if (!isCategoryCompatible) continue;
-
-    for (const alias of product.aliases || []) {
-      if (normalizeEntityKey(alias) === normDetected) {
-        return { matchedProduct: product, matchedAlias: alias, confidence: 0.98 };
-      }
-    }
-  }
-
-  // 4. Token & Word-Boundary Substring Matching (Suppressing generic tokens)
-  if (!GENERIC_PRODUCT_TOKENS.has(normDetected) && normDetected.length >= 6) {
-    for (const product of canonicalProducts) {
-      const prodCategory = normalizeDeviceCategory(product.category || 'OTHER');
-      const isCategoryCompatible =
-        normCategory === 'UNKNOWN' ||
-        normCategory === 'OTHER' ||
-        prodCategory === 'UNKNOWN' ||
-        prodCategory === 'OTHER' ||
-        normCategory === prodCategory;
-
-      if (!isCategoryCompatible) continue;
-
-      // Filter by company hint if available
-      if (parentCompanyHint && product.companyId !== parentCompanyHint) {
-        continue;
-      }
-
-      // Check product name
-      const normName = normalizeEntityKey(product.name);
-      if (!GENERIC_PRODUCT_TOKENS.has(normName) && normName.length >= 6) {
-        if (normDetected === normName || (normDetected.length >= 8 && normDetected.includes(normName))) {
-          return { matchedProduct: product, matchedAlias: product.name, confidence: 0.92 };
-        }
-      }
-
-      // Check product aliases
-      for (const alias of product.aliases || []) {
-        const normAlias = normalizeEntityKey(alias);
-        if (!GENERIC_PRODUCT_TOKENS.has(normAlias) && normAlias.length >= 6) {
-          if (normDetected === normAlias || (normDetected.length >= 8 && normDetected.includes(normAlias))) {
-            return { matchedProduct: product, matchedAlias: alias, confidence: 0.9 };
-          }
-        }
-      }
-    }
-  }
-
-  // 5. Special Family Matching for Future / Next-Gen Series Variants
-  // Example: "Galaxy Tab S12 Ultra" matching "Galaxy Tab S12 Series"
-  for (const product of canonicalProducts) {
-    const prodCategory = normalizeDeviceCategory(product.category || 'OTHER');
-    const isCategoryCompatible =
-      normCategory === 'UNKNOWN' ||
-      normCategory === 'OTHER' ||
-      prodCategory === 'UNKNOWN' ||
-      prodCategory === 'OTHER' ||
-      normCategory === prodCategory;
-
-    if (!isCategoryCompatible) continue;
-
-    for (const alias of product.aliases || []) {
-      const normAlias = normalizeEntityKey(alias);
-      if (normAlias.length >= 6 && normDetected.includes(normAlias)) {
-        return { matchedProduct: product, matchedAlias: alias, confidence: 0.88 };
-      }
-    }
+  // Rank compatible fragments by evidence kind and specificity, rather than registry order.
+  const allowRegularFragments = !GENERIC_PRODUCT_TOKENS.has(normDetected) && normDetected.length >= 6;
+  const candidates = eligible.flatMap(product => {
+    const labels = [product.name, ...(product.aliases || [])];
+    return labels.flatMap((label, index) => {
+      const key = normalizeEntityKey(label);
+      if (key.length < 6 || GENERIC_PRODUCT_TOKENS.has(key) || !normDetected.includes(key)) return [];
+      if (index === 0 && (!allowRegularFragments || normDetected.length < 8)) return [];
+      const confidence = index === 0 ? 0.92 : allowRegularFragments && normDetected.length >= 8 ? 0.9 : 0.88;
+      return [{ matchedProduct: product, matchedAlias: label, confidence, specificity: key.length }];
+    });
+  }).sort((left, right) => right.confidence - left.confidence || right.specificity - left.specificity);
+  const best = candidates[0];
+  if (best) {
+    const peers = [...new Set(candidates.filter(candidate =>
+      candidate.confidence === best.confidence && candidate.specificity === best.specificity
+    ).map(candidate => candidate.matchedProduct.id))].sort();
+    if (peers.length > 1) return { confidence: 0, ambiguousProductIds: peers };
+    return { matchedProduct: best.matchedProduct, matchedAlias: best.matchedAlias, confidence: best.confidence };
   }
 
   return { confidence: 0 };
@@ -1530,7 +1591,7 @@ export function evaluateEntityReviewNeed(
 
   return {
     shouldCreateReview: true,
-    reason: 'UNRESOLVED_PRODUCT',
+    reason: prodRes.ambiguousProductIds ? 'AMBIGUOUS_PRODUCT_ALIAS' : 'UNRESOLVED_PRODUCT',
     suggestedAction: 'QUEUE_FOR_REVIEW',
   };
 }

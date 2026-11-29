@@ -1771,15 +1771,16 @@ export class FirestoreProductRepository implements IProductRepository {
   async getAll(): Promise<Product[]> {
     const snap = await getDocs(this.col);
     const results: Product[] = [];
-    snap.forEach((d) => results.push(d.data() as Product));
-    return results.sort((a, b) => a.name.localeCompare(b.name));
+    snap.forEach((d) => results.push({ ...(d.data() as Product), catalogDocumentId: d.id }));
+    const sortLabel = (product: Product) => typeof product.name === 'string' ? product.name : product.catalogDocumentId || '';
+    return results.sort((a, b) => sortLabel(a).localeCompare(sortLabel(b)));
   }
 
   async getByCompanyId(companyId: string): Promise<Product[]> {
     const q = query(this.col, where('companyId', '==', companyId));
     const snap = await getDocs(q);
     const results: Product[] = [];
-    snap.forEach((d) => results.push(d.data() as Product));
+    snap.forEach((d) => results.push({ ...(d.data() as Product), catalogDocumentId: d.id }));
     return results;
   }
 
@@ -1787,7 +1788,7 @@ export class FirestoreProductRepository implements IProductRepository {
     const q = query(this.col, where('category', '==', category));
     const snap = await getDocs(q);
     const results: Product[] = [];
-    snap.forEach((d) => results.push(d.data() as Product));
+    snap.forEach((d) => results.push({ ...(d.data() as Product), catalogDocumentId: d.id }));
     return results;
   }
 

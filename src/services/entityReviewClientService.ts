@@ -1,3 +1,4 @@
+import { getAuthorizedApiHeaders } from './apiSessionClient';
 /**
  * Signalyn Frontend Client Entity Review Service
  * 
@@ -17,6 +18,7 @@ import {
   getDoc,
   getDocs,
   updateDoc,
+  runTransaction,
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -27,17 +29,11 @@ import {
   ProductLifecycleStatus,
   ProductEntityLevel,
 } from '../types';
-import { normalizeDeviceCategory } from '../utils/categoryModel';
-import { normalizeCatalogCategoryDisplay } from '../utils/dataIntegrityContracts';
 import {
   CANONICAL_COMPANIES_REGISTRY,
-  CANONICAL_PRODUCTS_REGISTRY,
   checkCompanyCollision,
-  checkProductCollision,
   generateCanonicalCompanyId,
-  generateCanonicalProductId,
   getMergedCanonicalCompanies,
-  getMergedCanonicalProducts,
   normalizeCompanyName,
   normalizeEntityKey,
   validateCanonicalAlias,
@@ -61,6 +57,21 @@ function cleanClientData(obj: any): any {
   return obj;
 }
 
+async function postProductDecision<T>(path: string, data: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: await getAuthorizedApiHeaders(true),
+    body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok || result.success !== true) throw new Error(result.error || 'Product decision failed.');
+  return result as T;
+}
+
+export async function submitCatalogVerification(productId: string, decision: Record<string, string>) {
+  return postProductDecision('/api/catalog/products/' + encodeURIComponent(productId) + '/verification', { ...decision, claimAttested: decision.claimAttested === 'true' });
+}
+
 export async function linkEntityReviewToExisting(
   reviewId: string,
   params: {
@@ -70,6 +81,9 @@ export async function linkEntityReviewToExisting(
     addAlias?: boolean;
   }
 ): Promise<{ success: boolean; review: EntityReview }> {
+  if (params.entityType === 'PRODUCT') {
+    return postProductDecision('/api/catalog/product-reviews/' + encodeURIComponent(reviewId) + '/link', params);
+  }
   const reviewRef = doc(db, 'entityReview', reviewId);
   const revSnap = await getDoc(reviewRef);
   if (!revSnap.exists()) {
@@ -93,40 +107,6 @@ export async function linkEntityReviewToExisting(
         const currentAliases = compData.aliases || [];
         if (!currentAliases.some((a) => normalizeCompanyName(a) === normalizeCompanyName(review.detectedName))) {
           await updateDoc(doc(db, 'companies', params.canonicalId), {
-            aliases: [...currentAliases, review.detectedName],
-            updatedAt: now,
-          });
-        }
-      }
-    }
-  } else {
-    const prodDoc = await getDoc(doc(db, 'products', params.canonicalId));
-    const prodExists = prodDoc.exists() || CANONICAL_PRODUCTS_REGISTRY.some((p) => p.id === params.canonicalId);
-    if (!prodExists) {
-      throw new Error(`Target product "${params.canonicalId}" does not exist in canonical registry.`);
-    }
-
-    const targetCategory = prodDoc.exists()
-      ? (prodDoc.data() as Product).category
-      : CANONICAL_PRODUCTS_REGISTRY.find((p) => p.id === params.canonicalId)?.category || 'OTHER';
-
-    if (review.category && review.category !== 'OTHER') {
-      const normReviewCat = normalizeDeviceCategory(review.category);
-      const normTargetCat = normalizeDeviceCategory(targetCategory);
-      if (normReviewCat !== 'OTHER' && normTargetCat !== 'OTHER' && normReviewCat !== normTargetCat) {
-        throw new Error(
-          `Incompatible categories: review category "${normReviewCat}" cannot link to product in category "${normTargetCat}".`
-        );
-      }
-    }
-
-    if (params.addAlias && review.detectedName) {
-      const aliasValidation = validateCanonicalAlias(review.detectedName);
-      if (aliasValidation.valid && prodDoc.exists()) {
-        const prodData = prodDoc.data() as Product;
-        const currentAliases = prodData.aliases || [];
-        if (!currentAliases.some((a) => normalizeEntityKey(a) === normalizeEntityKey(review.detectedName))) {
-          await updateDoc(doc(db, 'products', params.canonicalId), {
             aliases: [...currentAliases, review.detectedName],
             updatedAt: now,
           });
@@ -244,81 +224,7 @@ export async function promoteEntityReviewToProduct(
     aliases?: string[];
   }
 ): Promise<{ success: boolean; product: Product }> {
-  const reviewRef = doc(db, 'entityReview', reviewId);
-  const revSnap = await getDoc(reviewRef);
-  if (!revSnap.exists()) {
-    throw new Error(`EntityReview "${reviewId}" does not exist.`);
-  }
-
-  const cleanName = productData.name.trim();
-  if (!cleanName) {
-    throw new Error('Product name cannot be empty.');
-  }
-
-  if (!productData.companyId) {
-    throw new Error('companyId is required for canonical product promotion.');
-  }
-
-  const prodSnap = await getDocs(collection(db, 'products'));
-  const firestoreProducts = prodSnap.docs.map((d) => d.data() as Product);
-  const allProducts = getMergedCanonicalProducts(firestoreProducts);
-
-  const rawAliases = productData.aliases || [];
-  const cleanAliases: string[] = [];
-  for (const a of rawAliases) {
-    const val = validateCanonicalAlias(a);
-    if (!val.valid) {
-      throw new Error(`Invalid alias "${a}": ${val.reason}`);
-    }
-    cleanAliases.push(a.trim());
-  }
-
-  const collision = checkProductCollision(
-    cleanName,
-    productData.category,
-    productData.companyId,
-    cleanAliases,
-    allProducts
-  );
-  if (collision.hasCollision) {
-    throw new Error(
-      `Cannot promote product "${cleanName}": ${collision.reason} Please link to existing canonical entity instead.`
-    );
-  }
-
-  const productId = generateCanonicalProductId(productData.companyId, cleanName);
-  const now = new Date().toISOString();
-
-  const newProduct: Product = {
-    id: productId,
-    companyId: productData.companyId,
-    name: cleanName,
-    aliases: cleanAliases,
-    category: normalizeCatalogCategoryDisplay(productData.category),
-    subcategory: productData.subcategory || undefined,
-    active: true,
-    lifecycle: productData.lifecycle || 'UNKNOWN',
-    entityLevel: productData.entityLevel || 'PRODUCT_MODEL',
-    createdAt: now,
-    updatedAt: now,
-    provenance: `promoted_from_review_${reviewId}`,
-  };
-
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'products', productId), cleanClientData(newProduct));
-  batch.update(reviewRef, {
-    status: 'PROMOTED_NEW',
-    canonicalId: productId,
-    canonicalName: cleanName,
-    resolutionType: 'PROMOTED_NEW',
-    resolutionMethod: 'MANUAL_PROMOTION',
-    resolvedAt: now,
-    reviewedAt: now,
-  });
-
-  await batch.commit();
-
-  return { success: true, product: newProduct };
+  return postProductDecision('/api/catalog/product-reviews/' + encodeURIComponent(reviewId) + '/promote', productData);
 }
 
 export async function dismissEntityReviewAsNonStrategic(
@@ -326,19 +232,21 @@ export async function dismissEntityReviewAsNonStrategic(
   reason?: string
 ): Promise<{ success: boolean }> {
   const reviewRef = doc(db, 'entityReview', reviewId);
-  const revSnap = await getDoc(reviewRef);
-  if (!revSnap.exists()) {
-    throw new Error(`EntityReview "${reviewId}" does not exist.`);
-  }
-
-  const now = new Date().toISOString();
-  await updateDoc(reviewRef, {
-    status: 'DISMISSED_NON_STRATEGIC',
-    resolutionType: 'NON_STRATEGIC',
-    resolutionMethod: 'DISMISS',
-    nonStrategicReason: reason || 'Concept deemed out of competitive scope',
-    resolvedAt: now,
-    reviewedAt: now,
+  await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(reviewRef);
+    if (!snapshot.exists()) throw new Error('Entity review does not exist.');
+    const status = snapshot.data().status;
+    if (status === 'DISMISSED_NON_STRATEGIC') return;
+    if (status !== 'PENDING') throw new Error('Entity review has already been decided.');
+    const now = new Date().toISOString();
+      transaction.update(reviewRef, {
+      status: 'DISMISSED_NON_STRATEGIC',
+      resolutionType: 'NON_STRATEGIC',
+      resolutionMethod: 'DISMISS',
+      nonStrategicReason: reason || 'Concept deemed out of competitive scope',
+      resolvedAt: now,
+      reviewedAt: now,
+    });
   });
 
   return { success: true };
@@ -349,19 +257,21 @@ export async function rejectEntityReview(
   reason?: string
 ): Promise<{ success: boolean }> {
   const reviewRef = doc(db, 'entityReview', reviewId);
-  const revSnap = await getDoc(reviewRef);
-  if (!revSnap.exists()) {
-    throw new Error(`EntityReview "${reviewId}" does not exist.`);
-  }
-
-  const now = new Date().toISOString();
-  await updateDoc(reviewRef, {
-    status: 'REJECTED',
-    resolutionType: 'REJECTED',
-    resolutionMethod: 'REJECT',
-    rejectionReason: reason || 'Entity extraction determined invalid or hallucinated',
-    resolvedAt: now,
-    reviewedAt: now,
+  await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(reviewRef);
+    if (!snapshot.exists()) throw new Error('Entity review does not exist.');
+    const status = snapshot.data().status;
+    if (status === 'REJECTED') return;
+    if (status !== 'PENDING') throw new Error('Entity review has already been decided.');
+    const now = new Date().toISOString();
+      transaction.update(reviewRef, {
+      status: 'REJECTED',
+      resolutionType: 'REJECTED',
+      resolutionMethod: 'REJECT',
+      rejectionReason: reason || 'Entity extraction determined invalid or hallucinated',
+      resolvedAt: now,
+      reviewedAt: now,
+    });
   });
 
   return { success: true };
@@ -436,18 +346,21 @@ export async function batchDismissEntityReviews(
 
   for (let i = 0; i < uniqueIds.length; i += 100) {
     const chunk = uniqueIds.slice(i, i + 100);
-    const batch = writeBatch(db);
-    for (const id of chunk) {
-      batch.update(doc(db, 'entityReview', id), {
-        status: 'DISMISSED_NON_STRATEGIC',
-        resolutionType: 'NON_STRATEGIC',
-        resolutionMethod: 'DISMISS',
-        nonStrategicReason: finalReason,
-        resolvedAt,
-        reviewedAt: resolvedAt,
-      });
-    }
-    await batch.commit();
+    await runTransaction(db, async transaction => {
+      const refs = chunk.map(id => doc(db, 'entityReview', id));
+      const snapshots = await Promise.all(refs.map(ref => transaction.get(ref)));
+      if (snapshots.some(snapshot => !snapshot.exists() ||
+          !['PENDING', 'DISMISSED_NON_STRATEGIC'].includes(snapshot.data()?.status))) {
+        throw new Error('One or more reviews have already been decided.');
+      }
+      for (const snapshot of snapshots) {
+        if (snapshot.data()?.status === 'DISMISSED_NON_STRATEGIC') continue;
+        transaction.update(snapshot.ref, {
+          status: 'DISMISSED_NON_STRATEGIC', resolutionType: 'NON_STRATEGIC', resolutionMethod: 'DISMISS',
+          nonStrategicReason: finalReason, resolvedAt, reviewedAt: resolvedAt,
+        });
+      }
+    });
   }
 
   return { dismissedIds: uniqueIds, resolvedAt };

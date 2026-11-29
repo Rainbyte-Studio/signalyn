@@ -192,6 +192,9 @@ service cloud.firestore {
       allow read: if true;
       allow create, update: if (isAuthorizedAdmin() || isAnalyst()) && isValidId(productId)
         && request.resource.data.keys().hasAll(['id', 'name', 'companyId'])
+        && (resource == null
+          ? !request.resource.data.keys().hasAny(['verificationRecords', 'catalogDocumentId'])
+          : !request.resource.data.diff(resource.data).affectedKeys().hasAny(['verificationRecords', 'catalogDocumentId', 'companyId', 'category', 'aliases', 'name', 'lifecycle', 'entityLevel', 'entryType']))
         && request.resource.data.id == productId
         && request.resource.data.name is string && request.resource.data.name.size() <= 200
         && request.resource.data.companyId is string && request.resource.data.companyId.size() <= 128;
@@ -210,6 +213,15 @@ service cloud.firestore {
       allow create, update: if (isAuthorizedAdmin() || isAnalyst()) && isValidId(reviewId) && articleCleanupInactive()
         && request.resource.data.keys().hasAll(['id', 'articleId', 'detectedName', 'status', 'createdAt'])
         && request.resource.data.id == reviewId
+        && (resource == null
+          ? !(request.resource.data.get('entityType', request.resource.data.get('type', '')) == 'PRODUCT'
+            && request.resource.data.status in ['RESOLVED_EXISTING', 'PROMOTED_NEW'])
+          : ((resource.data.get('entityType', resource.data.get('type', '')) != 'PRODUCT'
+              && request.resource.data.get('entityType', request.resource.data.get('type', '')) != 'PRODUCT')
+            || (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['type', 'entityType', 'resolvedBy', 'aliasAdded', 'canonicalId', 'canonicalName'])
+              && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status'])
+                || (!(resource.data.status in ['RESOLVED_EXISTING', 'PROMOTED_NEW'])
+                  && !(request.resource.data.status in ['RESOLVED_EXISTING', 'PROMOTED_NEW']))))))
         && request.resource.data.detectedName is string && request.resource.data.detectedName.size() <= 200
         && request.resource.data.status in ['PENDING', 'APPROVED', 'RESOLVED_EXISTING', 'PROMOTED_NEW', 'DISMISSED_NON_STRATEGIC', 'REJECTED', 'MERGED', 'DISMISSED'];
       allow delete: if isAuthorizedAdmin() && isValidId(reviewId);

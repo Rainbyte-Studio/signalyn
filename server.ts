@@ -1,3 +1,4 @@
+import { CatalogReviewError, linkEntityReviewToExisting, promoteEntityReviewToProduct, recordProductVerification } from './src/server/entityResolution/entityReviewService';
 /**
  * Signalyn Full-Stack Production Server
  * 
@@ -1546,8 +1547,43 @@ async function startServer() {
   });
 
   // -------------------------------------------------------------
-  // Retail Price Intelligence (Phase P0) Endpoints
+  // Product Catalog and Entity Review decisions
   // -------------------------------------------------------------
+  app.post('/api/catalog/product-reviews/:id/link', requireStrictAdminUser, async (req, res) => {
+    try {
+      const actor = (req as Request & { user: { uid: string } }).user.uid;
+      res.json(await linkEntityReviewToExisting(req.params.id, { ...req.body, entityType: 'PRODUCT' }, actor));
+    } catch (error) {
+      res.status(error instanceof CatalogReviewError ? error.status : 500).json({
+        error: error instanceof CatalogReviewError ? error.message : 'Product review could not be saved.',
+      });
+    }
+  });
+
+  app.post('/api/catalog/product-reviews/:id/promote', requireStrictAdminUser, async (req, res) => {
+    try {
+      const actor = (req as Request & { user: { uid: string } }).user.uid;
+      res.json(await promoteEntityReviewToProduct(req.params.id, req.body, actor));
+    } catch (error) {
+      res.status(error instanceof CatalogReviewError ? error.status : 500).json({
+        error: error instanceof CatalogReviewError ? error.message : 'Product promotion could not be saved.',
+      });
+    }
+  });
+
+  app.post('/api/catalog/products/:id/verification', requireStrictAdminUser, async (req, res) => {
+    try {
+      const actor = (req as Request & { user: { uid: string } }).user.uid;
+      const record = await recordProductVerification(req.params.id, req.body, actor);
+      res.json({ success: true, record });
+    } catch (error) {
+      res.status(error instanceof CatalogReviewError ? error.status : 500).json({
+        error: error instanceof CatalogReviewError ? error.message : 'Product verification could not be saved.',
+      });
+    }
+  });
+
+  // Retail Price Intelligence
   app.get('/api/retail/dashboard', async (req, res) => {
     try {
       const stats = await getRetailDashboardStats();
