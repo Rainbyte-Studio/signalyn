@@ -171,13 +171,13 @@ export async function createDiscoveryJob(
  * This runs within Cloud Run request bounds (~3-10s per category) and persists progress.
  */
 export async function executeDiscoveryJobStep(jobId: string): Promise<RetailDiscoveryJob> {
-  const job = memDiscoveryJobs.get(jobId);
+  const job = await getDiscoveryJob(jobId, true);
   if (!job) {
     throw new Error(`Discovery job not found: ${jobId}`);
   }
   if (!DISCOVERY_RETAILERS.includes(job.retailerId)) throw new Error('Unsupported discovery retailer.');
 
-  if (job.status === 'COMPLETED' || job.status === 'ABORTED' || job.status === 'ACCESS_BLOCKED') {
+  if (job.status !== 'QUEUED' && job.status !== 'RUNNING') {
     return job;
   }
 
@@ -381,10 +381,10 @@ export async function runFullDiscoveryJob(
   retailerId: RetailSourceId,
   options: Parameters<typeof createDiscoveryJob>[1] = {}
 ): Promise<RetailDiscoveryJob> {
-  const job = await createDiscoveryJob(retailerId, options);
+  let job = await createDiscoveryJob(retailerId, options);
 
   while (job.status === 'QUEUED' || job.status === 'RUNNING') {
-    await executeDiscoveryJobStep(job.id);
+    job = await executeDiscoveryJobStep(job.id);
   }
 
   return job;
@@ -393,9 +393,7 @@ export async function runFullDiscoveryJob(
 /**
  * Retrieves a discovery job by ID
  */
-export async function getDiscoveryJob(jobId: string): Promise<RetailDiscoveryJob | null> {
-  const memJob = memDiscoveryJobs.get(jobId);
-  if (memJob) return memJob;
+export async function getDiscoveryJob(jobId: string, requirePersisted = false): Promise<RetailDiscoveryJob | null> {
 
   try {
     const db = getServerDb();
@@ -405,8 +403,9 @@ export async function getDiscoveryJob(jobId: string): Promise<RetailDiscoveryJob
       memDiscoveryJobs.set(jobId, data);
       return data;
     }
-  } catch {
-    // Graceful fallback
+  } catch (error) {
+    if (requirePersisted) throw error;
+    return memDiscoveryJobs.get(jobId) ?? null;
   }
 
   return null;

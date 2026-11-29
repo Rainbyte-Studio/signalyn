@@ -205,6 +205,8 @@ export interface RetailProduct {
   connectivity?: 'Wi-Fi' | '4G' | '5G' | 'GPS' | 'GPS+Cellular' | 'Bluetooth';
   ean?: string;
   mpn?: string;
+  /** Administrator-reviewed bridge to a strategic Product ID. */
+  strategicLink?: { productId: string; reviewedBy: string; reviewedAt: string };
   isPilot: boolean;
   notes?: string;
   createdAt: string;
@@ -215,12 +217,15 @@ export interface RetailOffer {
   id: string; // `${retailerId}__${sku}`
   retailerId: RetailSourceId;
   retailerName: string;
+  /** Retail variant identity. */
   canonicalProductId?: string;
+  matchReviewId?: string;
   matchConfidence: MatchConfidenceLevel;
   title: string;
   brand: string;
   url: string;
   retailerSku: string;
+  sellerId?: string;
   currentPriceCents: number | null; // e.g. 119900 = €1,199.00. NEVER 0 for missing/failed!
   referencePriceCents?: number | null; // MSRP / strikethrough price
   currency: 'EUR';

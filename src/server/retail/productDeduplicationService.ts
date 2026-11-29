@@ -27,6 +27,7 @@ import {
   RetailPriceHistoryEntry,
 } from '../../types/retailPrice';
 import { normalizeBrand, isSameBrand, getCanonicalBrandDisplayName } from './brandNormalizer';
+import { isDeepStrictEqual } from 'node:util';
 import { getServerDb } from '../serverFirestoreAdapter';
 import {
   getMemCatalog,
@@ -169,6 +170,20 @@ export function extractColorAttribute(title: string): string | null {
 /**
  * Audits the catalog to detect duplicate canonical products
  */
+/** Normalize GTIN-8, UPC-A, EAN-13 and GTIN-14 to their common 14-digit representation. */
+export function normalizeGtin(value?: string): string | undefined {
+  const digits = value?.replace(/[ -]/g, '');
+  if (!digits || !/^\d+$/.test(digits) || ![8, 12, 13, 14].includes(digits.length) || /^0+$/.test(digits)) return;
+  const padded = digits.padStart(14, '0');
+  const sum = Array.from(padded).reduce((total, digit, index) =>
+    total + Number(digit) * (index % 2 === 0 ? 3 : 1), 0);
+  return sum % 10 === 0 ? padded : undefined;
+}
+
+export function normalizeMpn(value?: string): string | undefined {
+  return value?.normalize('NFKC').trim().toLowerCase() || undefined;
+}
+
 export function auditProductDuplicates(
   products?: RetailProduct[],
   offers?: RetailOffer[]
@@ -199,6 +214,10 @@ export function auditProductDuplicates(
 
       // Must be same canonical brand
       if (!isSameBrand(p1.brand, p2.brand)) continue;
+      const gtin1 = normalizeGtin(p1.ean), gtin2 = normalizeGtin(p2.ean);
+      const mpn1 = normalizeMpn(p1.mpn), mpn2 = normalizeMpn(p2.mpn);
+      if ((gtin1 && gtin2 && gtin1 !== gtin2) || (mpn1 && mpn2 && mpn1 !== mpn2)) continue;
+      if (p1.connectivity && p2.connectivity && p1.connectivity !== p2.connectivity) continue;
 
       const pairKey = [p1.id, p2.id].sort().join('___');
       if (processedPairs.has(pairKey)) continue;
@@ -372,6 +391,8 @@ export async function executeProductDeduplication(
     (c) =>
       c.confidenceTier === 'EXACT_UNAMBIGUOUS' &&
       c.consolidationSafe &&
+      !memProducts.get(c.duplicateProductId)?.strategicLink &&
+      !allOffers.some(offer => offer.canonicalProductId === c.duplicateProductId && offer.matchReviewId) &&
       (!options.approvedCandidateIds || options.approvedCandidateIds.includes(c.duplicateProductId))
   );
 
@@ -409,7 +430,6 @@ export async function executeProductDeduplication(
       if (offer.canonicalProductId === dupId) {
         const updatedOffer = { ...offer, canonicalProductId: targetId };
         pendingOfferUpdates.push(updatedOffer);
-        if (!isDryRun) memOffers.set(offer.id, updatedOffer);
         offersRepointed++;
       }
     }
@@ -419,7 +439,6 @@ export async function executeProductDeduplication(
       if (hist.canonicalProductId === dupId) {
         const updatedHistory = { ...hist, canonicalProductId: targetId };
         pendingHistoryUpdates.push(updatedHistory);
-        if (!isDryRun) memPriceHistory.set(hist.id, updatedHistory);
         historyRepointed++;
       }
     }
@@ -435,38 +454,42 @@ export async function executeProductDeduplication(
       historyRepointed,
     });
 
-    if (!isDryRun) {
-      // Remove duplicate from memory
-      memProducts.delete(dupId);
-    }
   }
 
-  // 3. Persist mutations to Cloud Firestore if not dry-run
   if (!isDryRun) {
-    try {
-      const db = getServerDb();
-      const batch = db.batch();
-
-      // Delete duplicate products
-      for (const dupId of duplicateProductIdsToDelete) {
-        batch.delete(db.collection('retailProducts').doc(dupId));
-      }
-
-      // Update repointed offers
-      for (const off of pendingOfferUpdates) {
-        batch.update(db.collection('retailOffers').doc(off.id), { canonicalProductId: off.canonicalProductId });
-      }
-
-      // Update repointed history
-      for (const hist of pendingHistoryUpdates) {
-        batch.update(db.collection('retailPriceHistory').doc(hist.id), { canonicalProductId: hist.canonicalProductId });
-      }
-
-      await batch.commit();
-      console.log(`[ProductDeduplication] Successfully committed consolidation to Firestore for ${exactCandidates.length} pairs.`);
-    } catch (err) {
-      console.warn('[ProductDeduplication] Firestore consolidation commit notice:', err instanceof Error ? err.message : String(err));
+    const db = getServerDb();
+    const deleted = new Set(duplicateProductIdsToDelete);
+    if (deleted.size !== duplicateProductIdsToDelete.length || result.details.some(pair => deleted.has(pair.targetId))) {
+      throw new Error('Overlapping retail duplicate candidates require an explicit single survivor.');
     }
+    const offerUpdates = new Map(pendingOfferUpdates.map(offer => [offer.id, offer]));
+    const historyUpdates = new Map(pendingHistoryUpdates.map(history => [history.id, history]));
+    await db.runTransaction(async tx => {
+      for (const pair of result.details) {
+        const [target, duplicate] = await tx.getAll(db.collection('retailProducts').doc(pair.targetId),
+          db.collection('retailProducts').doc(pair.duplicateId));
+        const offers = await tx.get(db.collection('retailOffers').where('canonicalProductId', '==', pair.duplicateId));
+        const history = await tx.get(db.collection('retailPriceHistory').where('canonicalProductId', '==', pair.duplicateId));
+        const serviceReferences = await tx.get(db.collection('serviceProductMatches').where('canonicalProductId', '==', pair.duplicateId).limit(1));
+        if (!isDeepStrictEqual(target.data(), memProducts.get(pair.targetId)) ||
+            !isDeepStrictEqual(duplicate.data(), memProducts.get(pair.duplicateId)) || duplicate.get('strategicLink') || !serviceReferences.empty ||
+            offers.size !== pair.offersRepointed || history.size !== pair.historyRepointed ||
+            offers.docs.some(doc => doc.get('matchReviewId') || offerUpdates.get(doc.id)?.canonicalProductId !== pair.targetId) ||
+            history.docs.some(doc => historyUpdates.get(doc.id)?.canonicalProductId !== pair.targetId)) {
+          throw new Error('Retail duplicate or its linked records changed; refresh the audit before consolidation.');
+        }
+      }
+      for (const id of deleted) tx.delete(db.collection('retailProducts').doc(id));
+      for (const [id, offer] of offerUpdates) {
+        tx.update(db.collection('retailOffers').doc(id), { canonicalProductId: offer.canonicalProductId });
+      }
+      for (const [id, history] of historyUpdates) {
+        tx.update(db.collection('retailPriceHistory').doc(id), { canonicalProductId: history.canonicalProductId });
+      }
+    }, { maxAttempts: 5 });
+    for (const id of deleted) memProducts.delete(id);
+    for (const [id, offer] of offerUpdates) memOffers.set(id, offer);
+    for (const [id, history] of historyUpdates) memPriceHistory.set(id, history);
   }
 
   return result;

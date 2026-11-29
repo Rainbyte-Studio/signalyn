@@ -35,6 +35,16 @@ export function getRetailObservationFreshness(
   return referenceTimeMs - observedAt <= STALE_24H_THRESHOLD_MS ? 'CURRENT' : 'STALE';
 }
 
+/** Current live offer is eligible for a cross-retailer price comparison. */
+export function isComparableRetailOffer(offer: RetailOffer, now = Date.now()): boolean {
+  const timestamp = offer.lastSuccessfulFetchAt || offer.sourceVerifiedAt || offer.lastObservedAt;
+  return !!offer.canonicalProductId && offer.isLiveVerified === true && offer.priceSourceType === 'LIVE_SCRAPED' &&
+    offer.observationStatus === 'LIVE_VERIFIED' && offer.status === 'ACTIVE' && offer.isAvailable &&
+    (offer.matchConfidence === 'EXACT' || offer.matchConfidence === 'HIGH_CONFIDENCE') &&
+    getRetailObservationFreshness(timestamp, now) === 'CURRENT' &&
+    Number.isSafeInteger(offer.currentPriceCents) && (offer.currentPriceCents ?? 0) > 0;
+}
+
 /**
  * Ensures a numeric counter is always a finite non-negative integer (never NaN or undefined).
  */
@@ -521,7 +531,8 @@ export function evaluateProductPriceComparisonSemantics(params: {
   if (historyEntries !== undefined) {
     const byOffer = new Map<string, RetailPriceHistoryEntry[]>();
     for (const h of liveHistory) {
-      const key = h.offerId || h.retailerId;
+      if (!h.offerId) continue;
+      const key = h.offerId;
       const arr = byOffer.get(key) || [];
       arr.push(h);
       byOffer.set(key, arr);
@@ -1056,7 +1067,7 @@ export function resolveRetailerOperationalStatus(params: {
     source?.status === 'REQUIRES_AUTHORIZATION' ||
     source?.readinessState === 'ACCESS_BLOCKED' ||
     coverage?.connectivityStatus === 'ACCESS_BLOCKED' ||
-    lastHttpStatus === 403 ||
+    lastHttpStatus === 401 || lastHttpStatus === 403 ||
     (blockedCategoriesCount > 0 && validCategoriesCount === 0 && liveOffersCount === 0);
 
   const connectivityDimension: RetailerConnectivityDimension = explicitlyBlocked
@@ -1081,7 +1092,7 @@ export function resolveRetailerOperationalStatus(params: {
   const hasHistoricalLiveInventory = liveOffersCount > 0;
 
   // Case 0: Explicitly disabled in configuration and no live offers
-  if (!configuredEnabled && liveOffersCount === 0) {
+  if (!configuredEnabled) {
     const httpBadgeLabel = 'Disabled';
     const statusHeadline = 'Configured Disabled — Collection Paused';
     const matrixColumnBadgeLabel = '(Disabled)';
@@ -1096,7 +1107,7 @@ export function resolveRetailerOperationalStatus(params: {
       freshnessDimension,
       observationAgeHours,
       freshnessThresholdHours,
-      hasHistoricalLiveInventory: false,
+      hasHistoricalLiveInventory,
       isCurrentlyLiveActive: false,
       operationalState: 'CONFIGURED_DISABLED',
       state: 'UNVERIFIED',
@@ -1125,8 +1136,8 @@ export function resolveRetailerOperationalStatus(params: {
   }
 
   // Case 1: Live offers exist in inventory (> 0) — evaluate Freshness (CURRENT vs STALE vs UNKNOWN)
-  if (liveOffersCount > 0) {
-    if (freshnessDimension === 'CURRENT') {
+  if (liveOffersCount > 0 && !explicitlyBlocked) {
+    if (freshnessDimension === 'CURRENT' && connectivityDimension === 'REACHABLE') {
       const httpBadgeLabel = 'HTTP 200 OK';
       const statusHeadline = 'Operational — Live extraction active';
       const matrixColumnBadgeLabel = `(Live • ${liveOffersCount})`;

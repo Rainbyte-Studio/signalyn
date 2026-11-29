@@ -255,7 +255,7 @@ async function runTests() {
   const reviews = await getRetailMatchReviews();
   if (reviews.length > 0) {
     const rev = reviews[0];
-    const resolved = await resolveMatchReview(rev.id, 'APPROVED', rev.candidateProductId);
+    const resolved = await resolveMatchReview(rev.id, 'APPROVED', rev.candidateProductId, 'fixture-reviewer');
     assert.strictEqual(resolved?.status, 'APPROVED', 'Review should transition to APPROVED');
     console.log(`✓ Match review ${rev.id} successfully resolved to APPROVED`);
   }

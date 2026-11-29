@@ -137,7 +137,7 @@ export async function collectTargetedRetailer(
       const offer = doc.data() as RetailOffer;
       run.totalAttempted++;
       if (offer.id !== doc.id || offer.retailerId !== RETAILER || !offer.retailerSku ||
-          offer.retailerSku.includes('/') || offer.retailerSku === 'unknown-sku' || !isPlaisioUrl(offer.url)) {
+          offer.sellerId || offer.retailerSku.includes('/') || offer.retailerSku === 'unknown-sku' || !isPlaisioUrl(offer.url)) {
         error = 'An existing offer has an invalid Plaisio identity or URL.';
         continue;
       }

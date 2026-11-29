@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 /**
  * Signalyn Retail Price Intelligence - Product Discovery & Ingestion Engine (Phase P1.0)
  * 
@@ -13,6 +14,7 @@
 
 import {
   RetailSourceId,
+  RetailSource,
   RetailCategory,
   RetailProduct,
   RetailOffer,
@@ -21,15 +23,15 @@ import {
   DiscoveredProductItem,
 } from '../../types/retailPrice';
 import { ExtractedProductRecord } from './crawlers/crawlerTypes';
-import { matchOfferToCatalog } from './productMatcher';
+import { matchOfferToCatalog, normalizeGtin } from './productMatcher';
 import { getServerDb, cleanServerData } from '../serverFirestoreAdapter';
 import { getAthensCurrentDateString } from '../reportingWindow';
 import {
   getMemCatalog,
   getMemOffers,
   getMemPriceHistory,
-  getMemReviews,
-  getMemSources,
+  persistRetailObservation,
+  retailDailyObservationId,
 } from './retailPipelineService';
 import { normalizeBrand } from './brandNormalizer';
 import { classifyProductTaxonomy } from './taxonomyClassifier';
@@ -116,16 +118,18 @@ function extractStorageFromTitle(title: string, url?: string): string | undefine
 export async function ingestDiscoveredProducts(
   retailerId: RetailSourceId,
   category: RetailCategory,
-  records: ExtractedProductRecord[]
+  records: ExtractedProductRecord[],
+  db = getServerDb()
 ): Promise<IngestionResult> {
-  const dateAthens = getAthensCurrentDateString();
   const timestamp = new Date().toISOString();
+  const dateAthens = getAthensCurrentDateString(new Date(timestamp));
 
-  const memProducts = getMemCatalog();
+  const snapshot = await db.collection('retailProducts').get();
+  const memProducts = new Map(snapshot.docs.map(doc => [doc.id, doc.data() as RetailProduct]));
   const memOffers = getMemOffers();
   const memPriceHistory = getMemPriceHistory();
-  const memReviews = getMemReviews();
-  const memSources = getMemSources();
+  const sourceDoc = await db.collection('retailSources').doc(retailerId).get();
+  const source = sourceDoc.data() as RetailSource | undefined;
 
   let productsCreated = 0;
   let offersUpdated = 0;
@@ -138,13 +142,19 @@ export async function ingestDiscoveredProducts(
   const pendingHistory: RetailPriceHistoryEntry[] = [];
   const pendingReviews: RetailMatchReview[] = [];
 
+  const seen = new Set<string>();
   for (const record of records) {
-    if (!record.priceCents || record.priceCents <= 0) {
+    if (record.retailerId !== retailerId || record.currency !== 'EUR' || !record.isLiveVerified ||
+        !Number.isSafeInteger(record.priceCents) || record.priceCents <= 0 ||
+        !record.retailerSku || /[/]/.test(record.retailerSku) || (record.marketplace && !record.sellerId?.trim())) {
       continue; // Never ingest zero or missing prices
     }
 
-    const offerId = `${retailerId}__${record.retailerSku}`;
-    const existingOffer = memOffers.get(offerId);
+    const sellerId = record.sellerId?.trim();
+    const marketplaceKey = sellerId && createHash('sha256').update(JSON.stringify([sellerId, record.retailerSku])).digest('hex');
+    const offerId = marketplaceKey ? 'mkp__' + retailerId + '__' + marketplaceKey : retailerId + '__' + record.retailerSku;
+    if (seen.has(offerId)) continue;
+    seen.add(offerId);
 
     // 1. Match against current canonical catalog
     const catalogList = Array.from(memProducts.values());
@@ -153,6 +163,8 @@ export async function ingestDiscoveredProducts(
         title: record.title,
         brand: record.brand,
         ean: record.ean,
+        mpn: record.mpn,
+        model: record.model,
         url: record.sourceUrl,
       },
       catalogList
@@ -163,9 +175,9 @@ export async function ingestDiscoveredProducts(
     if (match.confidence === 'EXACT' || match.confidence === 'HIGH_CONFIDENCE') {
       canonicalProductId = match.productId;
     } else if (match.confidence === 'NEEDS_REVIEW') {
-      // If existing offer was already explicitly bound, preserve its link; otherwise keep unlinked pending manual review
-      canonicalProductId = existingOffer?.canonicalProductId;
-      const reviewId = `rev-${retailerId}__${record.retailerSku}`;
+      // A previous administrator decision is preserved by the write transaction.
+      canonicalProductId = undefined;
+      const reviewId = 'rev-' + offerId;
       const reviewRecord: RetailMatchReview = {
         id: reviewId,
         offerId,
@@ -183,9 +195,7 @@ export async function ingestDiscoveredProducts(
         createdAt: timestamp,
       };
 
-      memReviews.set(reviewId, reviewRecord);
       pendingReviews.push(reviewRecord);
-      reviewsCreated++;
     } else {
       // UNMATCHED: Discover and register a new canonical RetailProduct!
       let newProdId = generateCanonicalProductId(record.brand, record.title, category);
@@ -210,7 +220,8 @@ export async function ingestDiscoveredProducts(
           category: taxonomy.effectiveCategory,
           modelFamily: extractCleanModelFamily(normBrand.displayName, record.title),
           storage: extractStorageFromTitle(record.title, record.sourceUrl),
-          ean: record.ean,
+          ean: normalizeGtin(record.ean),
+          mpn: record.mpn,
           isPilot: false, // Live discovered product, not pilot!
           createdAt: timestamp,
           updatedAt: timestamp,
@@ -218,16 +229,9 @@ export async function ingestDiscoveredProducts(
 
         memProducts.set(newProdId, newProduct);
         pendingProducts.push(newProduct);
-        productsCreated++;
       }
     }
 
-    // 2. Track Price Changes
-    if (existingOffer && existingOffer.currentPriceCents && existingOffer.currentPriceCents !== record.priceCents) {
-      pricesChanged++;
-    }
-
-    // 3. Update or create RetailOffer
     const retailerName = retailerId === 'plaisio-gr' ? 'Plaisio' : retailerId === 'public-gr' ? 'Public' : 'Kotsovolos';
 
     const offer: RetailOffer = {
@@ -240,6 +244,7 @@ export async function ingestDiscoveredProducts(
       brand: record.brand,
       url: record.sourceUrl,
       retailerSku: record.retailerSku,
+      sellerId,
       currentPriceCents: record.priceCents,
       referencePriceCents: record.referencePriceCents,
       currency: 'EUR',
@@ -256,17 +261,14 @@ export async function ingestDiscoveredProducts(
       status: 'ACTIVE',
     };
 
-    memOffers.set(offerId, offer);
     pendingOffers.push(offer);
-    offersUpdated++;
-
     // 4. Store Daily Price Observation in RetailPriceHistory (Idempotent per day)
-    const historyId = `${retailerId}__${record.retailerSku}__${dateAthens}`;
+    const historyId = retailDailyObservationId(offer, dateAthens);
     const historyEntry: RetailPriceHistoryEntry = {
       id: historyId,
       offerId,
       retailerId,
-      canonicalProductId: canonicalProductId || 'unmatched',
+      canonicalProductId,
       dateAthens,
       priceCents: record.priceCents,
       referencePriceCents: record.referencePriceCents,
@@ -279,7 +281,6 @@ export async function ingestDiscoveredProducts(
       recordedAt: timestamp,
     };
 
-    memPriceHistory.set(historyId, historyEntry);
     pendingHistory.push(historyEntry);
 
     // 5. Append to UI Preview Items
@@ -306,7 +307,6 @@ export async function ingestDiscoveredProducts(
   }
 
   // 6. Update RetailSource state
-  const source = memSources.get(retailerId);
   if (source) {
     source.lastDiscoveryAt = timestamp;
     source.lastDiscoveryStatus = records.length > 0 ? 'COMPLETED' : 'FAILED';
@@ -324,35 +324,31 @@ export async function ingestDiscoveredProducts(
   let persistenceStatus: 'PERSISTED_TO_FIRESTORE' | 'FAILED_PERMISSION_DENIED' = 'PERSISTED_TO_FIRESTORE';
   let persistenceError: string | undefined;
 
-  // Commit Firestore mutations safely in chunks of 400 operations
+  // Each offer, its daily price and any new identity/review commit together.
   try {
-    const db = getServerDb();
-    const ops: Array<{ collection: string; id: string; data: any }> = [];
-
-    for (const prod of pendingProducts) {
-      ops.push({ collection: 'retailProducts', id: prod.id, data: cleanServerData(prod) });
-    }
-    for (const off of pendingOffers) {
-      ops.push({ collection: 'retailOffers', id: off.id, data: cleanServerData(off) });
-    }
-    for (const hist of pendingHistory) {
-      ops.push({ collection: 'retailPriceHistory', id: hist.id, data: cleanServerData(hist) });
-    }
-    for (const rev of pendingReviews) {
-      ops.push({ collection: 'retailMatchReviews', id: rev.id, data: cleanServerData(rev) });
+    const products = new Map(pendingProducts.map(product => [product.id, product]));
+    const reviews = new Map(pendingReviews.map(review => [review.offerId, review]));
+    for (const [index, offer] of pendingOffers.entries()) {
+      const saved = await persistRetailObservation(offer, pendingHistory[index], {
+        product: offer.canonicalProductId ? products.get(offer.canonicalProductId) : undefined,
+        review: reviews.get(offer.id),
+      }, db);
+      if (!saved) continue;
+      offersUpdated++;
+      if (saved.priceChanged) pricesChanged++;
+      if (saved.createdReview) reviewsCreated++;
+      if (saved.createdProduct && saved.offer.canonicalProductId) {
+        const product = products.get(saved.offer.canonicalProductId);
+        if (product) getMemCatalog().set(product.id, product);
+        productsCreated++;
+      }
+      memOffers.set(saved.offer.id, saved.offer);
+      memPriceHistory.set(saved.history.id, saved.history);
     }
     if (source) {
-      ops.push({ collection: 'retailSources', id: retailerId, data: cleanServerData(source) });
-    }
-
-    const CHUNK_SIZE = 400;
-    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-      const chunk = ops.slice(i, i + CHUNK_SIZE);
-      const batch = db.batch();
-      for (const op of chunk) {
-        batch.set(db.collection(op.collection).doc(op.id), op.data, { merge: true });
-      }
-      await batch.commit();
+      source.lastDiscoveryStatus = offersUpdated > 0 ? 'COMPLETED' : 'FAILED';
+      source.discoveredProductsCount = (sourceDoc.get('discoveredProductsCount') as number || 0) + productsCreated;
+      await sourceDoc.ref.set(cleanServerData(source), { merge: true });
     }
   } catch (err) {
     persistenceStatus = 'FAILED_PERMISSION_DENIED';

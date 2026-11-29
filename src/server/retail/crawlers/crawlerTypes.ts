@@ -36,6 +36,9 @@ export interface ExtractedProductRecord {
   stockStatus: StockStatus;
   imageUrl?: string;
   ean?: string;
+  mpn?: string;
+  sellerId?: string;
+  marketplace?: boolean;
   extractedAt: string;
   isLiveVerified: boolean;
   pageNumber: number;

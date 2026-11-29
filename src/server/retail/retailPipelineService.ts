@@ -12,6 +12,7 @@
  */
 
 import fs from 'fs';
+import { FieldValue } from 'firebase-admin/firestore';
 import path from 'path';
 import { initializeApp as initClientApp, getApps as getClientApps, getApp as getClientApp } from 'firebase/app';
 import { getFirestore as getClientFirestore, collection as clientCollection, getDocs as clientGetDocs, setLogLevel as setClientLogLevel } from 'firebase/firestore';
@@ -41,6 +42,11 @@ import {
 import { matchOfferToCatalog } from './productMatcher';
 import { getServerDb, cleanServerData } from '../serverFirestoreAdapter';
 import { getAthensCurrentDateString } from '../reportingWindow';
+import { getMergedCanonicalProducts, normalizeEntityKey } from '../../services/canonicalEntities';
+import { productVerificationStatus } from '../../services/productAuditRegistry';
+import { normalizeBrand } from './brandNormalizer';
+import type { Product } from '../../types';
+import { isComparableRetailOffer } from '../../utils/dataIntegrityContracts';
 import { getRetailSourceConfigs } from './retailSourceService';
 
 // In-memory fallback cache to guarantee responsive data serving and testability
@@ -93,7 +99,6 @@ async function initializeRetailCatalog(): Promise<void> {
     await seedPilotCatalog();
     return;
   }
-  if (isInitialized) return;
   const db = getServerDb();
   const [products, offers, history, reviews, sources] = await Promise.all([
     db.collection('retailProducts').get(),
@@ -102,6 +107,11 @@ async function initializeRetailCatalog(): Promise<void> {
     db.collection('retailMatchReviews').get(),
     db.collection('retailSources').get(),
   ]);
+  memProducts = new Map();
+  memOffers = new Map();
+  memPriceHistory = new Map();
+  memReviews = new Map();
+  memSources = new Map();
   products.forEach(doc => memProducts.set(doc.id, doc.data() as RetailProduct));
   offers.forEach(doc => memOffers.set(doc.id, doc.data() as RetailOffer));
   history.forEach(doc => memPriceHistory.set(doc.id, doc.data() as RetailPriceHistoryEntry));
@@ -399,7 +409,6 @@ export async function executeRetailCollection(
   const runId = `run-${Date.now()}`;
   const startedAt = new Date().toISOString();
   const startTime = Date.now();
-  const dateAthens = getAthensCurrentDateString();
 
   const runRecord: RetailCollectionRun = {
     id: runId,
@@ -461,55 +470,22 @@ export async function executeRetailCollection(
           break;
         }
 
-        if (fetchRes.success && fetchRes.offers.length > 0) {
-          itemsCollected++;
-          const liveOffer = fetchRes.offers[0];
-
-          // Run product matcher
-          const match = matchOfferToCatalog(
-            {
-              title: liveOffer.title,
-              brand: liveOffer.brand,
-              ean: liveOffer.ean,
-              url: liveOffer.url,
-            },
-            Array.from(memProducts.values())
-          );
-
-          if (liveOffer.priceCents && liveOffer.priceCents > 0) {
-            // Write genuine live observation with explicit live provenance
-            const histId = `${rId}__${liveOffer.retailerSku}__${dateAthens}`;
-            const histEntry: RetailPriceHistoryEntry = {
-              id: histId,
-              offerId: offer.id,
-              retailerId: rId,
-              canonicalProductId: match.productId || offer.canonicalProductId,
-              dateAthens,
-              priceCents: liveOffer.priceCents,
-              referencePriceCents: liveOffer.referencePriceCents,
-              currency: 'EUR',
-              isAvailable: liveOffer.isAvailable,
-              stockStatus: liveOffer.stockStatus,
-              priceSourceType: 'LIVE_SCRAPED',
-              observationStatus: 'LIVE_VERIFIED',
-              isLiveVerified: true,
-              collectionRunId: runId,
-              recordedAt: new Date().toISOString(),
-            };
-            memPriceHistory.set(histId, histEntry);
-            totalNewObs++;
-
-            // Update offer with live verified metadata
-            offer.currentPriceCents = liveOffer.priceCents;
-            offer.referencePriceCents = liveOffer.referencePriceCents;
-            offer.priceSourceType = 'LIVE_SCRAPED';
-            offer.observationStatus = 'LIVE_VERIFIED';
-            offer.isLiveVerified = true;
-            offer.sourceVerifiedAt = new Date().toISOString();
-            offer.lastSuccessfulFetchAt = new Date().toISOString();
-            offer.lastObservedAt = new Date().toISOString();
-            offer.collectionRunId = runId;
-            memOffers.set(offer.id, offer);
+        const live = fetchRes.offers.find(item => item.retailerSku === offer.retailerSku);
+        if (!offer.sellerId && fetchRes.success && fetchRes.retailerId === rId && live?.currency === 'EUR' &&
+            typeof live.priceCents === 'number' && Number.isSafeInteger(live.priceCents) && live.priceCents > 0) {
+          const recordedAt = new Date().toISOString();
+          const dateAthens = getAthensCurrentDateString(new Date(recordedAt));
+          const saved = await persistRetailObservation(offer, {
+            id: retailDailyObservationId(offer, dateAthens), offerId: offer.id, retailerId: rId, dateAthens,
+            priceCents: live.priceCents, referencePriceCents: live.referencePriceCents, currency: 'EUR',
+            isAvailable: live.isAvailable, stockStatus: live.stockStatus, priceSourceType: 'LIVE_SCRAPED',
+            observationStatus: 'LIVE_VERIFIED', isLiveVerified: true, collectionRunId: runId, recordedAt,
+          });
+          if (saved) {
+            itemsCollected++;
+            if (saved.created) totalNewObs++;
+            memOffers.set(offer.id, saved.offer);
+            memPriceHistory.set(saved.history.id, saved.history);
           }
         }
       } catch (err) {
@@ -518,6 +494,10 @@ export async function executeRetailCollection(
     }
 
     // Update retailer source status while preserving newer verified category discovery state
+    if (retailerStatus !== 'ACCESS_BLOCKED') {
+      retailerStatus = itemsCollected ? retailerError ? 'PARTIAL' : 'SUCCESS' : 'FAILED';
+      if (!itemsCollected && !retailerError) retailerError = 'No valid observations were committed.';
+    }
     if (retailerStatus === 'ACCESS_BLOCKED') {
       if (retailerSource) {
         const hasNewerVerifiedOffers = Array.from(memOffers.values()).some(
@@ -556,10 +536,10 @@ export async function executeRetailCollection(
 
   // Truthful Overall Run Status:
   if (totalLiveCollected > 0) {
-    runRecord.status = blockedRetailersCount > 0 ? 'PARTIAL' : 'SUCCESS';
+    runRecord.status = Object.values(runRecord.retailers).every(row => row?.status === 'SUCCESS') ? 'SUCCESS' : 'PARTIAL';
   } else if (blockedRetailersCount > 0) {
     runRecord.status = 'ACCESS_BLOCKED';
-    runRecord.errorSummary = `All ${blockedRetailersCount} retailers blocked automated collection (HTTP 403 Akamai/WAF). Requires authorized merchant feeds.`;
+    runRecord.errorSummary = `${blockedRetailersCount} of ${Object.keys(runRecord.retailers).length} tracked retailers blocked automated collection (HTTP 403 Akamai/WAF). Requires authorized merchant feeds.`;
   } else {
     runRecord.status = 'FAILED';
   }
@@ -598,10 +578,10 @@ export async function getRetailDashboardStats(): Promise<RetailDashboardStats> {
   const activeOffers = allOffers.filter((o) => o.status === 'ACTIVE');
   const totalActiveOffers = activeOffers.length;
   const liveVerifiedOffersCount = activeOffers.filter(
-    (o) => o.isLiveVerified === true && o.observationStatus === 'LIVE_VERIFIED' && (o.currentPriceCents ?? 0) > 0
+    (o) => o.isLiveVerified === true && o.priceSourceType === 'LIVE_SCRAPED' && o.observationStatus === 'LIVE_VERIFIED' && (o.currentPriceCents ?? 0) > 0
   ).length;
   const seededPilotOffersCount = activeOffers.filter(
-    (o) => !o.isLiveVerified || o.priceSourceType === 'SEEDED_PILOT'
+    (o) => o.isLiveVerified === false && o.priceSourceType === 'SEEDED_PILOT'
   ).length;
   const unlinkedOffersCount = activeOffers.filter((o) => !o.canonicalProductId).length;
 
@@ -637,35 +617,15 @@ export async function getRetailDashboardStats(): Promise<RetailDashboardStats> {
       (ep) => ep.validationStatus === 'VALID_CATEGORY' || ep.status === 'LIVE_VERIFIED'
     ).length;
 
-    const isHttpReachable =
-      !suppressDiskPersistence &&
-      (liveCount > 0 ||
-        validCategoriesCount > 0 ||
-        src.status === 'ACTIVE' ||
-        src.readinessState === 'LIVE_READY' ||
-        src.lastHttpStatus === 200);
-
-    const hasLiveVerifiedInventory = !suppressDiskPersistence && liveCount > 0;
-
-    const effectiveStatus = hasLiveVerifiedInventory
-      ? 'ACTIVE'
-      : isHttpReachable
-      ? src.status === 'REQUIRES_AUTHORIZATION' || src.status === 'ACCESS_BLOCKED'
-        ? 'PILOT_SEEDED'
-        : src.status
-      : src.status;
-    const effectiveReadiness = hasLiveVerifiedInventory
-      ? 'LIVE_READY'
-      : isHttpReachable
-      ? 'SEEDED_ONLY'
-      : src.readinessState || 'ACCESS_BLOCKED';
-    const effectiveHttpStatus = isHttpReachable ? 200 : src.lastHttpStatus || 403;
+    const effectiveHttpStatus = src.lastHttpStatus;
+    const isBlocked = src.status === 'ACCESS_BLOCKED' || src.status === 'REQUIRES_AUTHORIZATION' ||
+      src.readinessState === 'ACCESS_BLOCKED' || effectiveHttpStatus === 401 || effectiveHttpStatus === 403;
+    const isHttpReachable = !suppressDiskPersistence && !isBlocked &&
+      typeof effectiveHttpStatus === 'number' && effectiveHttpStatus >= 200 && effectiveHttpStatus < 300;
+    const effectiveStatus = src.status;
+    const effectiveReadiness = src.readinessState || 'NOT_CONFIGURED';
     const connectivityStatus: 'OPERATIONAL' | 'ACCESS_BLOCKED' | 'UNVERIFIED' =
-      hasLiveVerifiedInventory
-        ? 'OPERATIONAL'
-        : effectiveHttpStatus === 403
-        ? 'ACCESS_BLOCKED'
-        : 'UNVERIFIED';
+      isBlocked ? 'ACCESS_BLOCKED' : isHttpReachable ? 'OPERATIONAL' : 'UNVERIFIED';
 
     const lastDiscoveryStatus =
       src.lastDiscoveryStatus ||
@@ -695,11 +655,11 @@ export async function getRetailDashboardStats(): Promise<RetailDashboardStats> {
     const rawHistoricalError =
       src.lastHttpError ||
       src.lastError ||
-      'HTTP 403 Forbidden recorded during initial P0 direct-product probe (prior to P1.2 dynamic category extraction)';
+      '';
     const historicalErrorDate = src.lastHistoricalErrorAt
       ? src.lastHistoricalErrorAt.slice(0, 10)
       : null;
-    const lastHttpError =
+    const lastHttpError = !rawHistoricalError ? undefined :
       connectivityStatus === 'ACCESS_BLOCKED'
         ? rawHistoricalError
         : rawHistoricalError.startsWith('Undated historical probe') ||
@@ -714,10 +674,8 @@ export async function getRetailDashboardStats(): Promise<RetailDashboardStats> {
         ? `${validCategoriesCount}/${totalCategoriesCount} categories verified`
         : `0/${totalCategoriesCount} categories verified (validation pending)`;
 
-    const accessNote = hasLiveVerifiedInventory
-      ? `HTTP 200 Reachable (${categoryVerificationSummary} via ${extractionStrategy}). ${liveCount} LIVE_VERIFIED offers in catalog${lastSuccessfulCollectionAt ? ` (last collected ${lastSuccessfulCollectionAt.slice(0, 10)})` : ''}.`
-      : isHttpReachable
-      ? `HTTP 200 Probe Reachable (${categoryVerificationSummary} via ${extractionStrategy}). 0 LIVE_VERIFIED offers linked (${pilotCount} pilot reference offers).`
+    const accessNote = isHttpReachable
+      ? `HTTP ${effectiveHttpStatus} (${categoryVerificationSummary}). ${liveCount} live observations and ${pilotCount} pilot references.`
       : src.accessConditions;
 
     return {
@@ -871,9 +829,7 @@ function buildTrackedProducts(allOffers: RetailOffer[], allHistory: RetailPriceH
     const prodOffers = allOffers.filter((o) => o.canonicalProductId === product.id);
 
     // 1. Eligible Live Verified Offers (strictly LIVE_VERIFIED with price > 0)
-    const liveOffers = prodOffers.filter(
-      (o) => o.isLiveVerified === true && o.observationStatus === 'LIVE_VERIFIED' && o.currentPriceCents && o.currentPriceCents > 0
-    );
+    const liveOffers = prodOffers.filter(offer => isComparableRetailOffer(offer));
     let lowestLiveVerifiedPriceCents: number | null = null;
     let lowestLiveVerifiedRetailer: string | undefined;
 
@@ -886,7 +842,7 @@ function buildTrackedProducts(allOffers: RetailOffer[], allHistory: RetailPriceH
 
     // 2. Eligible Seeded Pilot Offers (strictly non-live / SEEDED_PILOT with price > 0)
     const pilotOffers = prodOffers.filter(
-      (o) => (!o.isLiveVerified || o.priceSourceType === 'SEEDED_PILOT') && o.currentPriceCents && o.currentPriceCents > 0
+      (o) => o.isLiveVerified === false && o.priceSourceType === 'SEEDED_PILOT' && o.currentPriceCents && o.currentPriceCents > 0
     );
     let lowestPilotPriceCents: number | null = null;
     let lowestPilotRetailer: string | undefined;
@@ -899,7 +855,7 @@ function buildTrackedProducts(allOffers: RetailOffer[], allHistory: RetailPriceH
     }
 
     // 3. Highest price across all offers for this product
-    const validAllPrices = prodOffers
+    const validAllPrices = (liveOffers.length ? liveOffers : pilotOffers)
       .map((o) => o.currentPriceCents)
       .filter((p): p is number => p !== null && p > 0);
     const highestPriceCents: number | null = validAllPrices.length > 0 ? Math.max(...validAllPrices) : null;
@@ -924,24 +880,24 @@ function buildTrackedProducts(allOffers: RetailOffer[], allHistory: RetailPriceH
     }
 
     // 5. Provenance Summary
-    let provenanceSummary: 'LIVE_VERIFIED' | 'SEEDED_PILOT' | 'ACCESS_BLOCKED' | 'MIXED' | 'NO_DATA' = 'NO_DATA';
-    if (liveOffers.length > 0 && pilotOffers.length === 0) {
+    const hasHistoricalLiveOffer = prodOffers.some(offer => offer.isLiveVerified === true &&
+      offer.priceSourceType === 'LIVE_SCRAPED' && offer.observationStatus === 'LIVE_VERIFIED');
+    let provenanceSummary: 'LIVE_VERIFIED' | 'SEEDED_PILOT' | 'MIXED' | 'NO_DATA' = 'NO_DATA';
+    if (hasHistoricalLiveOffer && pilotOffers.length === 0) {
       provenanceSummary = 'LIVE_VERIFIED';
-    } else if (liveOffers.length > 0 && pilotOffers.length > 0) {
+    } else if (hasHistoricalLiveOffer && pilotOffers.length > 0) {
       provenanceSummary = 'MIXED';
     } else if (pilotOffers.length > 0) {
       provenanceSummary = 'SEEDED_PILOT';
-    } else {
-      provenanceSummary = 'ACCESS_BLOCKED';
     }
 
     // 6. Strictly Separated Price Movements: Live Verified vs. Seeded Pilot Baseline
     const prodHist = allHistory.filter((h) => h.canonicalProductId === product.id && h.priceCents > 0);
     const liveHist = prodHist.filter(
-      (h) => h.isLiveVerified === true && h.observationStatus === 'LIVE_VERIFIED'
+      (h) => h.isLiveVerified === true && h.priceSourceType === 'LIVE_SCRAPED' && h.observationStatus === 'LIVE_VERIFIED'
     );
     const pilotHist = prodHist.filter(
-      (h) => !h.isLiveVerified || h.priceSourceType === 'SEEDED_PILOT'
+      (h) => h.isLiveVerified === false && h.priceSourceType === 'SEEDED_PILOT'
     );
 
     // 6a. Pilot baseline deltas (anchored to 2025-02-18)
@@ -967,7 +923,8 @@ function buildTrackedProducts(allOffers: RetailOffer[], allHistory: RetailPriceH
 
     const liveByOffer = new Map<string, RetailPriceHistoryEntry[]>();
     for (const h of liveHist) {
-      const key = h.offerId || h.retailerId;
+      if (!h.offerId || !prodOffers.some(offer => offer.id === h.offerId)) continue;
+      const key = h.offerId;
       const arr = liveByOffer.get(key) || [];
       arr.push(h);
       liveByOffer.set(key, arr);
@@ -1009,7 +966,7 @@ function buildTrackedProducts(allOffers: RetailOffer[], allHistory: RetailPriceH
       .filter((t): t is string => Boolean(t))
       .sort((a, b) => b.localeCompare(a))[0];
 
-    const hasLiveVerifiedOffer = liveOffers.length > 0;
+    const hasLiveVerifiedOffer = hasHistoricalLiveOffer;
 
     items.push({
       product,
@@ -1200,62 +1157,171 @@ export async function getRetailProductHistory(productId: string): Promise<Retail
  */
 export async function getRetailMatchReviews(): Promise<RetailMatchReview[]> {
   await initializeRetailCatalog();
-  return Array.from(memReviews.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return Array.from(memReviews.values())
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-/**
- * Resolves a match review item
- */
+/** Legacy first-party IDs remain readable. Marketplace offer IDs carry an explicit seller. */
+export function retailDailyObservationId(offer: Pick<RetailOffer, 'id'>, day: string): string {
+  return `${offer.id}__${day}`;
+}
+
+export async function persistRetailObservation(
+  offer: RetailOffer,
+  history: RetailPriceHistoryEntry,
+  discovery?: { product?: RetailProduct; review?: RetailMatchReview },
+  db = getServerDb()
+) {
+  const observationDate = new Date(history.recordedAt);
+  if (!Number.isFinite(observationDate.getTime()) || getAthensCurrentDateString(observationDate) !== history.dateAthens ||
+      history.id !== retailDailyObservationId(offer, history.dateAthens) || history.offerId !== offer.id ||
+      history.retailerId !== offer.retailerId || history.currency !== 'EUR' || !Number.isSafeInteger(history.priceCents) ||
+      history.priceCents <= 0 || history.priceSourceType !== 'LIVE_SCRAPED' ||
+      history.observationStatus !== 'LIVE_VERIFIED' || !history.isLiveVerified) {
+    throw new Error('Invalid live retail observation.');
+  }
+  const offerRef = db.collection('retailOffers').doc(offer.id);
+  const historyRef = db.collection('retailPriceHistory').doc(history.id);
+  const productRef = discovery?.product ? db.collection('retailProducts').doc(discovery.product.id) : undefined;
+  const reviewRef = discovery?.review ? db.collection('retailMatchReviews').doc(discovery.review.id) : undefined;
+  return db.runTransaction(async tx => {
+    const [offerDoc, historyDoc] = await tx.getAll(offerRef, historyRef);
+    const productDoc = productRef ? await tx.get(productRef) : undefined;
+    const reviewDoc = reviewRef ? await tx.get(reviewRef) : undefined;
+    const related = discovery && offerDoc.exists ? await tx.get(db.collection('retailMatchReviews')
+      .where('offerId', '==', offer.id)) : undefined;
+    const current = offerDoc.data() as RetailOffer | undefined;
+    const previous = historyDoc.data() as RetailPriceHistoryEntry | undefined;
+    if (!current && !discovery) return null;
+    if (current && (current.retailerId !== offer.retailerId || current.retailerSku !== offer.retailerSku ||
+        current.sellerId !== offer.sellerId || (!discovery && current.url !== offer.url))) {
+      throw new Error('Retail offer identity changed.');
+    }
+    if (previous && (previous.offerId !== offer.id || previous.retailerId !== offer.retailerId)) {
+      throw new Error('Retail observation identity changed.');
+    }
+    if ((current && current.lastObservedAt >= history.recordedAt) ||
+        (previous && previous.recordedAt >= history.recordedAt)) return null;
+    const preserveMatch = !!current && (!discovery || !!current.matchReviewId ||
+      related?.docs.some(row => row.get('status') !== 'PENDING') || (reviewDoc?.exists && reviewDoc.get('status') !== 'PENDING'));
+    const identity = preserveMatch ? current : offer;
+    const next = cleanServerData({ ...(current ?? {}), ...(discovery ? offer : {}),
+      canonicalProductId: identity.canonicalProductId, matchConfidence: identity.matchConfidence,
+      matchReviewId: identity.matchReviewId, currentPriceCents: history.priceCents,
+      referencePriceCents: history.referencePriceCents ?? null, isAvailable: history.isAvailable,
+      stockStatus: history.stockStatus, priceSourceType: history.priceSourceType,
+      observationStatus: history.observationStatus, isLiveVerified: true, collectionRunId: history.collectionRunId,
+      sourceVerifiedAt: history.recordedAt, lastSuccessfulFetchAt: history.recordedAt, lastObservedAt: history.recordedAt,
+    }) as RetailOffer;
+    const observation = cleanServerData({ ...history, canonicalProductId: next.canonicalProductId }) as RetailPriceHistoryEntry;
+    if (productDoc?.exists && discovery?.product && !preserveMatch &&
+        (productDoc.get('name') !== discovery.product.name || productDoc.get('brand') !== discovery.product.brand)) {
+      throw new Error('Retail variant ID collides with a different product.');
+    }
+    const createdProduct = !!(productRef && discovery?.product && !productDoc?.exists && !preserveMatch);
+    const updatedReview = !!(reviewRef && discovery?.review && !preserveMatch && (!reviewDoc?.exists || reviewDoc.get('status') === 'PENDING'));
+    if (createdProduct) tx.create(productRef!, cleanServerData(discovery!.product!));
+    if (updatedReview) tx.set(reviewRef!, cleanServerData(discovery!.review!));
+    tx.set(offerRef, next);
+    tx.set(historyRef, observation);
+    return { offer: next, history: observation, created: !historyDoc.exists, createdProduct,
+      createdReview: updatedReview && !reviewDoc?.exists, priceChanged: !!current?.currentPriceCents && current.currentPriceCents !== history.priceCents };
+  }, { maxAttempts: 5 });
+}
+
+export class RetailMatchReviewError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+function isRetailDocumentId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,299}$/.test(value);
+}
+
+/** Records a single offer identity decision; historical observations retain their recorded identity. */
 export async function resolveMatchReview(
   reviewId: string,
   action: 'APPROVED' | 'REJECTED' | 'MANUALLY_LINKED',
-  targetProductId?: string,
-  resolvedBy = 'analyst'
+  targetProductId: string | undefined,
+  resolvedBy: string,
+  db = getServerDb()
 ): Promise<RetailMatchReview | null> {
-  await initializeRetailCatalog();
-  const review = memReviews.get(reviewId);
-  if (!review) return null;
-
-  review.status = action;
-  review.resolvedAt = new Date().toISOString();
-  review.resolvedBy = resolvedBy;
-
-  if (action === 'APPROVED' || action === 'MANUALLY_LINKED') {
-    const finalProductId = targetProductId || review.candidateProductId;
-    if (finalProductId) {
-      review.candidateProductId = finalProductId;
-      const offer = memOffers.get(review.offerId);
-      if (offer) {
-        offer.canonicalProductId = finalProductId;
-        offer.matchConfidence = action === 'APPROVED' ? 'HIGH_CONFIDENCE' : 'EXACT';
-        memOffers.set(offer.id, offer);
-
-        for (const [histId, hist] of memPriceHistory.entries()) {
-          if (hist.offerId === offer.id) {
-            hist.canonicalProductId = finalProductId;
-            memPriceHistory.set(histId, hist);
-          }
-        }
+  if (!isRetailDocumentId(reviewId) || !resolvedBy || !['APPROVED', 'REJECTED', 'MANUALLY_LINKED'].includes(action) ||
+      (targetProductId !== undefined && !isRetailDocumentId(targetProductId)) ||
+      (action === 'MANUALLY_LINKED' && !targetProductId) || (action === 'REJECTED' && targetProductId !== undefined)) {
+    throw new RetailMatchReviewError(400, 'Invalid retail match decision.');
+  }
+  const reviewRef = db.collection('retailMatchReviews').doc(reviewId);
+  return db.runTransaction(async tx => {
+    const snapshot = await tx.get(reviewRef);
+    if (!snapshot.exists) return null;
+    const review = snapshot.data() as RetailMatchReview;
+    const variantId = action === 'REJECTED' ? null : targetProductId ?? review.candidateProductId;
+    if (review.status !== 'PENDING') {
+      if (review.status === action && review.resolvedBy === resolvedBy &&
+          (action === 'REJECTED' || review.candidateProductId === variantId)) return review;
+      throw new RetailMatchReviewError(409, 'This retail review is already resolved.');
+    }
+    if (!isRetailDocumentId(review.offerId) || (variantId !== null && !isRetailDocumentId(variantId))) {
+      throw new RetailMatchReviewError(400, 'A retail variant is required for this decision.');
+    }
+    const offerRef = db.collection('retailOffers').doc(review.offerId);
+    const offer = (await tx.get(offerRef)).data() as RetailOffer | undefined;
+    const related = await tx.get(db.collection('retailMatchReviews').where('offerId', '==', review.offerId));
+    if (!offer || offer.retailerId !== review.retailerId || offer.matchReviewId ||
+        related.docs.some(row => row.id !== reviewId && row.get('status') !== 'PENDING')) {
+      throw new RetailMatchReviewError(409, 'The offer is missing, changed, or already reviewed.');
+    }
+    if (action === 'APPROVED' && variantId !== review.candidateProductId) {
+      throw new RetailMatchReviewError(409, 'Approval must use the suggested retail variant.');
+    }
+    if (variantId !== null) {
+      const variant = await tx.get(db.collection('retailProducts').doc(variantId));
+      if (!variant.exists || variant.get('id') !== variantId) {
+        throw new RetailMatchReviewError(404, 'Retail variant not found.');
+      }
+      const brand = normalizeBrand(offer.brand).id;
+      if (brand !== 'unknown' && brand !== normalizeBrand(variant.get('brand')).id) {
+        throw new RetailMatchReviewError(409, 'The offer and retail variant have different manufacturers.');
       }
     }
+    const resolvedAt = snapshot.readTime.toDate().toISOString();
+    const decision = { ...review, status: action, resolvedAt, resolvedBy,
+      ...(variantId === null ? {} : { candidateProductId: variantId }) };
+    tx.set(reviewRef, cleanServerData(decision));
+    tx.update(offerRef, { canonicalProductId: variantId ?? FieldValue.delete(), matchReviewId: reviewId,
+      matchConfidence: variantId === null ? 'UNMATCHED' : 'HIGH_CONFIDENCE' });
+    return decision;
+  }, { maxAttempts: 5 });
+}
+
+/** Stores an explicit retail-to-strategic association without writing strategic catalog records. */
+export async function linkRetailVariantToStrategicProduct(
+  variantId: string, strategicProductId: string, actor: string, db = getServerDb()
+) {
+  if (!isRetailDocumentId(variantId) || !isRetailDocumentId(strategicProductId) || !actor) {
+    throw new RetailMatchReviewError(400, 'Invalid retail variant or strategic product identity.');
   }
-
-  memReviews.set(reviewId, review);
-
-  try {
-    const db = getServerDb();
-    await db.collection('retailMatchReviews').doc(reviewId).set(cleanServerData(review), { merge: true });
-    if ((action === 'APPROVED' || action === 'MANUALLY_LINKED') && review.candidateProductId) {
-      await db.collection('retailOffers').doc(review.offerId).update({
-        canonicalProductId: review.candidateProductId,
-        matchConfidence: action === 'APPROVED' ? 'HIGH_CONFIDENCE' : 'EXACT',
-      });
+  const variantRef = db.collection('retailProducts').doc(variantId);
+  return db.runTransaction(async tx => {
+    const [variant, product] = await tx.getAll(variantRef, db.collection('products').doc(strategicProductId));
+    if (!variant.exists || variant.get('id') !== variantId) throw new RetailMatchReviewError(404, 'Retail variant not found.');
+    const strategic = getMergedCanonicalProducts(product.exists ? [product.data() as Product] : [])
+      .find(row => row.id === strategicProductId);
+    const brand = normalizeBrand(variant.get('brand')).id;
+    const modelKey = (label: string) => normalizeEntityKey(label).replace(new RegExp('^' + normalizeEntityKey(brand)), '');
+    const model = modelKey(variant.get('modelFamily') || '');
+    const matchesModel = strategic && modelKey(strategic.name) === model;
+    if (!strategic || !model || !matchesModel || strategic.entityLevel !== 'PRODUCT_MODEL' || !productVerificationStatus(strategic).verifiedActive ||
+        brand === 'unknown' || normalizeBrand(strategic.companyId.replace(/^comp-/, '')).id !== brand) {
+      throw new RetailMatchReviewError(409, 'The strategic target must be a verified model from the same manufacturer.');
     }
-  } catch (err) {
-    console.warn('[RetailPipeline] Firestore review resolve skipped:', err instanceof Error ? err.message : String(err));
-  }
-
-  return review;
+    const existing = variant.get('strategicLink') as RetailProduct['strategicLink'];
+    if (existing?.productId === strategicProductId) return existing;
+    if (existing) throw new RetailMatchReviewError(409, 'This variant already has a strategic association.');
+    const link = { productId: strategicProductId, reviewedBy: actor, reviewedAt: variant.readTime.toDate().toISOString() };
+    tx.update(variantRef, { strategicLink: link });
+    return link;
+  }, { maxAttempts: 5 });
 }
 
 /**
@@ -1316,95 +1382,46 @@ export async function discoverAndIngestPlaisioCategory(
   let reviewsCount = 0;
   let offersAddedCount = 0;
   const processedOffers: RetailOffer[] = [];
+  const seen = new Set<string>();
 
-  for (const rawOffer of discoveryResult.offers) {
-    if (!rawOffer.priceCents || rawOffer.priceCents <= 0) continue;
-
-    const offerId = `plaisio-gr__${rawOffer.retailerSku}`;
-    const match = matchOfferToCatalog(
-      {
-        title: rawOffer.title,
-        brand: rawOffer.brand,
-        ean: rawOffer.ean,
-        url: rawOffer.url,
-      },
-      catalog
-    );
-
-    const isMatchExactOrHigh = match.confidence === 'EXACT' || match.confidence === 'HIGH_CONFIDENCE';
-    const canonicalProductId = isMatchExactOrHigh ? match.productId : undefined;
-
-    if (isMatchExactOrHigh) {
-      matchedCount++;
-    } else if (match.confidence === 'NEEDS_REVIEW') {
-      reviewsCount++;
-      const reviewId = `review-plaisio-${rawOffer.retailerSku}`;
-      memReviews.set(reviewId, {
-        id: reviewId,
-        offerId,
-        retailerId: 'plaisio-gr',
-        sourceTitle: rawOffer.title,
-        sourceBrand: rawOffer.brand,
-        sourceUrl: rawOffer.url,
-        sourcePriceCents: rawOffer.priceCents,
-        candidateProductId: match.productId,
-        candidateProductName: catalog.find((c) => c.id === match.productId)?.name,
-        confidenceScore: match.confidenceScore,
-        suggestedConfidence: match.confidence,
-        matchReasons: match.reasons,
-        status: 'PENDING',
-        createdAt: new Date().toISOString(),
-      });
-    }
-
+  for (const raw of discoveryResult.offers) {
+    if (raw.currency !== 'EUR' || !raw.isLiveVerified || raw.observationStatus !== 'LIVE_VERIFIED' ||
+        raw.priceSourceType !== 'LIVE_SCRAPED' || !raw.priceCents || !Number.isSafeInteger(raw.priceCents) ||
+        raw.priceCents <= 0 || !raw.retailerSku || raw.retailerSku.includes('/') || seen.has(raw.retailerSku)) continue;
+    seen.add(raw.retailerSku);
+    const id = 'plaisio-gr__' + raw.retailerSku;
+    const match = matchOfferToCatalog(raw, catalog);
+    const linked = match.confidence === 'EXACT' || match.confidence === 'HIGH_CONFIDENCE';
+    const at = new Date().toISOString();
+    const dateAthens = getAthensCurrentDateString(new Date(at));
     const offer: RetailOffer = {
-      id: offerId,
-      retailerId: 'plaisio-gr',
-      retailerName: 'Plaisio',
-      canonicalProductId,
-      matchConfidence: match.confidence,
-      title: rawOffer.title,
-      brand: rawOffer.brand,
-      url: rawOffer.url,
-      retailerSku: rawOffer.retailerSku,
-      currentPriceCents: rawOffer.priceCents,
-      referencePriceCents: rawOffer.referencePriceCents,
-      currency: 'EUR',
-      isAvailable: rawOffer.isAvailable,
-      stockStatus: rawOffer.stockStatus,
-      priceSourceType: rawOffer.priceSourceType,
-      observationStatus: rawOffer.observationStatus,
-      isLiveVerified: rawOffer.isLiveVerified,
-      status: 'ACTIVE',
-      extractedAt: new Date().toISOString(),
-      sourceVerifiedAt: new Date().toISOString(),
-      lastSuccessfulFetchAt: new Date().toISOString(),
-      lastObservedAt: new Date().toISOString(),
-      provenanceNote: `Discovered via Plaisio category listing (${category}) using ItemList schema extraction.`,
+      id, retailerId: 'plaisio-gr', retailerName: 'Plaisio',
+      canonicalProductId: linked ? match.productId : undefined, matchConfidence: match.confidence,
+      title: raw.title, brand: raw.brand, url: raw.url, retailerSku: raw.retailerSku,
+      currentPriceCents: raw.priceCents, referencePriceCents: raw.referencePriceCents,
+      currency: 'EUR', isAvailable: raw.isAvailable, stockStatus: raw.stockStatus,
+      priceSourceType: 'LIVE_SCRAPED', observationStatus: 'LIVE_VERIFIED', isLiveVerified: true,
+      status: 'ACTIVE', extractedAt: at, lastObservedAt: at,
     };
-
-    memOffers.set(offerId, offer);
+    const review: RetailMatchReview | undefined = linked ? undefined : {
+      id: 'rev-' + id, offerId: id, retailerId: offer.retailerId, sourceTitle: offer.title, sourceBrand: offer.brand,
+      sourceUrl: offer.url, sourcePriceCents: offer.currentPriceCents, candidateProductId: match.productId,
+      confidenceScore: match.confidenceScore, suggestedConfidence: match.confidence, matchReasons: match.reasons,
+      status: 'PENDING', createdAt: at,
+    };
+    const saved = await persistRetailObservation(offer, {
+      id: retailDailyObservationId(offer, dateAthens), offerId: id, retailerId: offer.retailerId,
+      dateAthens, priceCents: raw.priceCents, referencePriceCents: raw.referencePriceCents,
+      currency: 'EUR', isAvailable: raw.isAvailable, stockStatus: raw.stockStatus,
+      priceSourceType: 'LIVE_SCRAPED', observationStatus: 'LIVE_VERIFIED', isLiveVerified: true, recordedAt: at,
+    }, { review });
+    if (!saved) continue;
+    if (saved.offer.canonicalProductId) matchedCount++;
+    if (review && !saved.offer.matchReviewId) reviewsCount++;
+    memOffers.set(id, saved.offer);
+    memPriceHistory.set(saved.history.id, saved.history);
     offersAddedCount++;
-    processedOffers.push(offer);
-
-    // Idempotent daily price observation record
-    const histId = `plaisio-gr__${rawOffer.retailerSku}__${dateAthens}`;
-    memPriceHistory.set(histId, {
-      id: histId,
-      offerId,
-      retailerId: 'plaisio-gr',
-      canonicalProductId: canonicalProductId || 'unmatched',
-      dateAthens,
-      priceCents: rawOffer.priceCents,
-      referencePriceCents: rawOffer.referencePriceCents,
-      currency: 'EUR',
-      isAvailable: rawOffer.isAvailable,
-      stockStatus: rawOffer.stockStatus,
-      priceSourceType: rawOffer.priceSourceType,
-      observationStatus: rawOffer.observationStatus,
-      isLiveVerified: rawOffer.isLiveVerified,
-      recordedAt: new Date().toISOString(),
-    });
+    processedOffers.push(saved.offer);
   }
 
   return {
