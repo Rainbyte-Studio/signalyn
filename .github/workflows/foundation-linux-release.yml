@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   linux-release:
-    if: github.event.pull_request.head.ref == 'fix/foundation-build-stabilization' && github.event.pull_request.head.repo.full_name == github.repository
+    if: contains(fromJSON('["fix/foundation-build-stabilization","feature/product-catalog-integrity"]'), github.event.pull_request.head.ref) && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -48,6 +48,10 @@ jobs:
           EOF
           node --require "$guard" --test scripts/release-context.test.mjs
           node --require "$guard" --import tsx --test \
+            tests/productCatalogIntegrityPhase3.test.ts \
+            tests/canonicalEntityRegistry.test.ts \
+            tests/entityResolution.test.ts \
+            tests/entityPromotionWorkflow.test.ts \
             tests/phase5c13ProductCatalogAudit.test.ts \
             tests/p2322OperationalConsistencyReleaseTraceability.test.ts \
             tests/p2323DeploymentReadinessReview.test.ts \
@@ -109,7 +113,7 @@ jobs:
           ' || { docker logs "$container"; exit 1; }
 
   retail-emulator:
-    if: github.event.pull_request.head.ref == 'fix/foundation-build-stabilization' && github.event.pull_request.head.repo.full_name == github.repository
+    if: contains(fromJSON('["fix/foundation-build-stabilization","feature/product-catalog-integrity"]'), github.event.pull_request.head.ref) && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
@@ -127,7 +131,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: npm ci --no-audit --no-fund
-      - name: Run targeted retail transaction fixture against disposable emulator
+      - name: Run catalog and targeted retail transactions against disposable emulator
         shell: bash
         run: |
           unset GOOGLE_APPLICATION_CREDENTIALS GEMINI_API_KEY GOOGLE_API_KEY ANALYSIS_ADMIN_KEY
@@ -140,4 +144,4 @@ jobs:
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
           curl -fsS --retry 15 --retry-connrefused --retry-delay 1 "http://$FIRESTORE_EMULATOR_HOST/" >/dev/null
-          node --import tsx --test --test-name-pattern='Firestore emulator fences' tests/targetedRetailCollection.test.ts
+          node --import tsx --test --test-name-pattern='emulator' tests/productCatalogIntegrityPhase3.test.ts tests/targetedRetailCollection.test.ts
