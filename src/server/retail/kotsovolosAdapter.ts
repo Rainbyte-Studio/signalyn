@@ -10,7 +10,7 @@
  */
 
 import { RetailAdapterResult, StockStatus } from '../../types/retailPrice';
-import { parsePriceToCents, extractJsonLdProducts, extractMetaTags } from './retailParserUtils';
+import { parseRetailRetryAfter, parsePriceToCents, extractJsonLdProducts, extractMetaTags } from './retailParserUtils';
 
 export interface KotsovolosFetchOptions {
   timeoutMs?: number;
@@ -40,13 +40,12 @@ export async function fetchKotsovolosOffer(
       },
     });
 
-    clearTimeout(timer);
-
     if (res.status === 403 || res.status === 401) {
       return {
         retailerId: 'kotsovolos-gr',
         success: false,
         status: 'REQUIRES_AUTHORIZATION',
+        failureClass: res.status === 401 ? 'HTTP_401' : 'HTTP_403',
         httpStatus: res.status,
         error: `Kotsovolos Akamai Edge Protection denied access (HTTP ${res.status}). Requires authorized API access.`,
         offers: [],
@@ -59,6 +58,8 @@ export async function fetchKotsovolosOffer(
         success: false,
         status: 'ERROR',
         httpStatus: res.status,
+        failureClass: res.status === 429 ? 'RATE_LIMITED' : res.status >= 500 ? 'SERVER_ERROR' : 'HTTP_ERROR',
+        retryAfterMs: parseRetailRetryAfter(res.headers.get('retry-after')),
         error: `HTTP error response: ${res.status} ${res.statusText}`,
         offers: [],
       };
@@ -67,16 +68,16 @@ export async function fetchKotsovolosOffer(
     const html = await res.text();
     return parseKotsovolosHtml(targetUrl, html);
   } catch (err: unknown) {
-    clearTimeout(timer);
     const message = err instanceof Error ? err.message : String(err);
     return {
       retailerId: 'kotsovolos-gr',
       success: false,
       status: 'ERROR',
+      failureClass: controller.signal.aborted ? 'TIMEOUT' : 'NETWORK',
       error: `Network error: ${message}`,
       offers: [],
     };
-  }
+  } finally { clearTimeout(timer); }
 }
 
 export function parseKotsovolosHtml(url: string, html: string): RetailAdapterResult {

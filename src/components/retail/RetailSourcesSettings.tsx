@@ -121,9 +121,7 @@ export const RetailSourcesSettings: React.FC = () => {
       const res = await fetch(`/api/retail/discovery/latest/${rId}`);
       if (res.ok) {
         const data = await res.json();
-        if (data.job) {
-          setActiveDiscoveryJob(data.job);
-        }
+        setActiveDiscoveryJob(data.job ?? null);
       }
     } catch (err) {
       console.warn('[RetailSourcesSettings] Failed to load latest discovery job:', err);
@@ -425,25 +423,15 @@ export const RetailSourcesSettings: React.FC = () => {
       let job: RetailDiscoveryJob = startData.job;
       setActiveDiscoveryJob(job);
 
-      // Execute batches sequentially within Cloud Run bounds
-      while (job.status === 'QUEUED' || job.status === 'RUNNING') {
-        setDiscoveryStepProgress(
-          `Crawling category: ${CATEGORY_LABELS[job.progress.currentCategory || 'WEARABLES']?.name || job.progress.currentCategory} (Discovered: ${job.progress.productsDiscovered})...`
-        );
-
-        const stepRes = await authorizedFetch('/api/retail/discovery/step', {
-          method: 'POST',
-          body: JSON.stringify({ jobId: job.id }),
-        });
-
-        const stepData = await stepRes.json();
-        if (!stepRes.ok || !stepData.success) {
-          throw new Error(stepData.error || 'Discovery step execution failed');
-        }
-
-        job = stepData.job;
-        setActiveDiscoveryJob({ ...job });
-      }
+      // One bounded request. The external worker can resume the persisted checkpoint.
+      setDiscoveryStepProgress('Executing one discovery checkpoint…');
+      const step = await authorizedFetch('/api/retail/discovery/step', {
+        method: 'POST', body: JSON.stringify({ jobId: job.id }),
+      });
+      const result = await step.json();
+      if (!step.ok || !result.success) throw new Error(result.error || 'Discovery checkpoint failed');
+      job = result.job;
+      setActiveDiscoveryJob(job);
 
       setDiscoveryStepProgress(null);
       await fetchConfigs();
@@ -872,7 +860,7 @@ export const RetailSourcesSettings: React.FC = () => {
                         ) : valStatus === 'ACCESS_BLOCKED' ? (
                           <span className="text-[10px] font-mono text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/20 flex items-center gap-1">
                             <ShieldAlert className="w-3 h-3" />
-                            <span>ACCESS_BLOCKED{config.lastHttpStatus ? ` (${config.lastHttpStatus})` : ' (403)'}</span>
+                            <span>ACCESS_BLOCKED{config.lastHttpStatus ? ` (${config.lastHttpStatus})` : ''}</span>
                           </span>
                         ) : valStatus === 'INVALID_CATEGORY' ? (
                           <span className="text-[10px] font-mono text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20 flex items-center gap-1">
@@ -1159,6 +1147,14 @@ export const RetailSourcesSettings: React.FC = () => {
                     <span>{Math.round(activeDiscoveryJob.durationMs / 1000)}s</span>
                   </div>
 
+                  {activeDiscoveryJob.execution && (
+                    <p className="text-xs text-slate-300">
+                      Checkpoint {activeDiscoveryJob.execution.checkpoint} of {activeDiscoveryJob.categories.length}
+                      {' · '}{activeDiscoveryJob.execution.attempts} attempts
+                      {activeDiscoveryJob.execution.retryAt && <> · Retry after {new Date(activeDiscoveryJob.execution.retryAt).toLocaleString()}</>}
+                      {activeDiscoveryJob.execution.lastCommittedObservationAt && <> · Last committed {new Date(activeDiscoveryJob.execution.lastCommittedObservationAt).toLocaleString()}</>}
+                    </p>
+                  )}
                   {activeDiscoveryJob.errors && activeDiscoveryJob.errors.length > 0 && (
                     <div className="pt-1 border-t border-slate-900 text-[10px] font-mono text-rose-400">
                       <span className="text-slate-500 block">EXTRACTION ERRORS ({activeDiscoveryJob.errors.length}):</span>

@@ -1005,7 +1005,9 @@ export const RetailPricesView: React.FC = () => {
                           </>
                         ) : isBlocked ? (
                           <>
-                            <ShieldAlert className="w-3 h-3" /> HTTP 403 Blocked
+                            <ShieldAlert className="w-3 h-3" /> {src.lastCollectionErrorClass === 'HTTP_401' || src.lastHttpStatus === 401
+                              ? 'HTTP 401 · Authorization required' : src.lastCollectionErrorClass === 'HTTP_403' || src.lastHttpStatus === 403
+                              ? 'HTTP 403 Blocked' : 'Access blocked'}
                           </>
                         ) : (
                           <>
@@ -1030,7 +1032,7 @@ export const RetailPricesView: React.FC = () => {
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Last Live Collection</span>
+                        <span className="text-slate-400 block text-xs">Last committed observation</span>
                         <span className="text-slate-200">
                           {lastCollectionDate ? (
                             <span>
@@ -1042,7 +1044,7 @@ export const RetailPricesView: React.FC = () => {
                                     : 'text-amber-400'
                                 }
                               >
-                                ({resolved.freshnessDimension === 'CURRENT' ? 'Current' : 'Stale'})
+                                ({resolved.freshnessDimension === 'CURRENT' ? 'Current' : resolved.freshnessDimension === 'STALE' ? 'Stale' : 'Unknown'})
                               </span>
                             </span>
                           ) : isBlocked ? (
@@ -1056,6 +1058,14 @@ export const RetailPricesView: React.FC = () => {
                       </div>
                     </div>
 
+                    <dl className="mt-2 text-xs text-slate-400">
+                      <div className="flex flex-wrap gap-1">
+                        <dt>Last collection attempt</dt><dd>{src.lastCollectionAttemptAt ? new Date(src.lastCollectionAttemptAt).toLocaleString() : 'Unknown'}</dd>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        <dt>Last connectivity probe</dt><dd>{src.lastCheckedAt ? new Date(src.lastCheckedAt).toLocaleString() : 'Unknown'}</dd>
+                      </div>
+                    </dl>
                     {/* Clear separation between active operational state, stale historical inventory, and WAF block */}
                     <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono">
                       {isHealthy ? (

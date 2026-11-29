@@ -159,6 +159,7 @@ import {
 } from './src/server/retail/retailSourceService';
 import {
   createDiscoveryJob,
+  advanceQueuedRetailDiscovery,
   executeDiscoveryJobStep,
   getDiscoveryJob,
   getLatestDiscoveryJobForRetailer,
@@ -1771,7 +1772,7 @@ async function startServer() {
         return;
       }
       const run = body.scope === 'all'
-        ? await withLegacyRetailWriter(() => executeRetailCollection('MANUAL'))
+        ? await executeRetailCollection('MANUAL')
         : await collectTargetedRetailer(body.retailerId, req.get('Idempotency-Key'));
       res.json({ success: true, run });
     } catch (err: unknown) {
@@ -2191,7 +2192,7 @@ async function startServer() {
         return;
       }
 
-      const job = await withLegacyRetailWriter(() => createDiscoveryJob(retailerId as RetailSourceId, {
+      const job = await createDiscoveryJob(retailerId as RetailSourceId, {
         categories: categories as RetailCategory[] | undefined,
         maxPages: maxPages ? Number(maxPages) : undefined,
         maxProducts: maxProducts ? Number(maxProducts) : undefined,
@@ -2199,7 +2200,7 @@ async function startServer() {
         timeoutSeconds: timeoutSeconds ? Number(timeoutSeconds) : undefined,
         strategy: strategy || 'AUTO',
         triggeredBy: 'MANUAL',
-      }));
+      });
 
       res.json({ success: true, job });
     } catch (err: unknown) {
@@ -2219,7 +2220,7 @@ async function startServer() {
         return;
       }
 
-      const job = await withLegacyRetailWriter(() => executeDiscoveryJobStep(jobId));
+      const job = await executeDiscoveryJobStep(jobId);
       res.json({ success: true, job });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to execute discovery job step.';
@@ -2263,7 +2264,7 @@ async function startServer() {
   // Abort Discovery Job (Protected, Admin-only)
   app.post('/api/retail/discovery/abort/:id', requireAdminOrAuthorizedClient, async (req, res) => {
     try {
-      const job = await withLegacyRetailWriter(() => abortDiscoveryJob(req.params.id));
+      const job = await abortDiscoveryJob(req.params.id);
       if (!job) {
         res.status(404).json({ success: false, error: 'Discovery job not found.' });
         return;
@@ -2298,11 +2299,26 @@ async function startServer() {
     }
   });
 
+  // A separately approved scheduler invocation can advance one checkpoint without a browser.
+  app.post('/api/retail/schedule/continue', requireSchedulerAuth, async (_req, res) => {
+    try {
+      const config = await getRetailScheduleConfig(true);
+      if (!config.enabled || !config.approvedByAdmin || config.status !== 'ENABLED_ACTIVE') {
+        return res.status(403).json({ success: false, status: 'SKIPPED_NOT_APPROVED' });
+      }
+      const job = await advanceQueuedRetailDiscovery(config.targetRetailers.filter(id => DISCOVERY_RETAILERS.includes(id)));
+      return res.json({ success: true, status: job ? job.status : 'NO_DUE_JOB', job });
+    } catch (error) {
+      return res.status(error instanceof RetailCollectionError ? error.statusCode : 500)
+        .json({ success: false, error: 'Retail discovery continuation could not be committed.' });
+    }
+  });
+
   // Cloud Scheduler Dedicated Daily Run Endpoint (Protected by requireSchedulerAuth)
   app.post('/api/retail/schedule/daily-run', requireSchedulerAuth, async (req, res) => {
     try {
-      const config = await getRetailScheduleConfig();
-      if (!config.enabled || !config.approvedByAdmin) {
+      const config = await getRetailScheduleConfig(true);
+      if (!config.enabled || !config.approvedByAdmin || config.status !== 'ENABLED_ACTIVE') {
         console.warn('[API /retail/schedule/daily-run] Scheduled run skipped: Schedule is not enabled or approved by administrator.');
         res.status(403).json({
           success: false,
@@ -2321,19 +2337,21 @@ async function startServer() {
       const jobs: any[] = [];
       for (const retailerId of config.targetRetailers) {
         try {
-          const job = await withLegacyRetailWriter(() => createDiscoveryJob(retailerId, {
+          const job = await createDiscoveryJob(retailerId, {
             maxPages: config.maxPagesPerCategory,
             maxProducts: config.maxProductsPerCategory,
             requestDelaySeconds: config.requestDelaySeconds,
             triggeredBy: 'SCHEDULED',
-          }));
+          });
           jobs.push(job);
         } catch (err) {
           console.error(`[API /retail/schedule/daily-run] Failed to start job for ${retailerId}:`, err);
         }
       }
 
+      const advanced = await advanceQueuedRetailDiscovery(config.targetRetailers);
       res.json({
+        advanced,
         success: jobs.length === config.targetRetailers.length,
         status: jobs.length === config.targetRetailers.length ? 'SCHEDULED_JOBS_INITIATED' : 'SCHEDULED_JOBS_INCOMPLETE',
         jobsCount: jobs.length,

@@ -30,7 +30,12 @@ export interface FetchPageResult {
   durationMs: number;
   isTerminalBlocked: boolean;
   error?: string;
+  failureClass?: string;
+  retryAfterMs?: number;
 }
+
+export { parseRetailRetryAfter } from '../retailParserUtils';
+import { parseRetailRetryAfter } from '../retailParserUtils';
 
 export class CrawlerDriver {
   /**
@@ -40,7 +45,8 @@ export class CrawlerDriver {
   public static async fetchPage(
     url: string,
     strategy: RetailCrawlerStrategy = 'AUTO',
-    timeoutSeconds = 12
+    timeoutSeconds = 12,
+    signal?: AbortSignal
   ): Promise<FetchPageResult> {
     const startTime = Date.now();
 
@@ -48,7 +54,7 @@ export class CrawlerDriver {
       return this.fetchWithBrowser(url, timeoutSeconds, startTime);
     }
 
-    return this.fetchWithStatic(url, timeoutSeconds, startTime);
+    return this.fetchWithStatic(url, timeoutSeconds, startTime, signal);
   }
 
   /**
@@ -78,7 +84,8 @@ export class CrawlerDriver {
   private static async fetchWithStatic(
     url: string,
     timeoutSeconds: number,
-    startTime: number
+    startTime: number,
+    signal?: AbortSignal
   ): Promise<FetchPageResult> {
     const controller = new AbortController();
     const timeoutMs = timeoutSeconds * 1000;
@@ -86,12 +93,11 @@ export class CrawlerDriver {
 
     try {
       const res = await fetch(url, {
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
         headers: PLAISIO_REQUEST_HEADERS,
         redirect: 'follow',
       });
 
-      clearTimeout(timer);
       const durationMs = Date.now() - startTime;
       const serverHeader = res.headers.get('server') || 'Unknown';
 
@@ -102,6 +108,7 @@ export class CrawlerDriver {
           serverHeader,
           durationMs,
           isTerminalBlocked: true,
+          failureClass: res.status === 401 ? 'HTTP_401' : 'HTTP_403',
           error: `Access Denied by perimeter edge (${serverHeader}) with HTTP ${res.status}. Data center IP blocked or requires merchant authorization.`,
         };
       }
@@ -112,10 +119,15 @@ export class CrawlerDriver {
           serverHeader,
           durationMs,
           isTerminalBlocked: false,
+          failureClass: res.status === 429 ? 'RATE_LIMITED' : res.status >= 500 ? 'SERVER_ERROR' : 'HTTP_ERROR',
+          retryAfterMs: parseRetailRetryAfter(res.headers.get('retry-after')),
           error: `HTTP Error ${res.status}: ${res.statusText}`,
         };
       }
 
+      const type = res.headers.get('content-type');
+      if (signal && type && !/html|xhtml/i.test(type)) return { httpStatus: res.status, serverHeader, durationMs,
+        isTerminalBlocked: false, failureClass: 'MALFORMED_RESPONSE', error: 'Retail category response is not HTML.' };
       const html = await res.text();
       return {
         html,
@@ -133,9 +145,10 @@ export class CrawlerDriver {
         serverHeader: 'None',
         durationMs,
         isTerminalBlocked: false,
+        failureClass: controller.signal.aborted || signal?.aborted ? 'TIMEOUT' : 'NETWORK',
         error: `Network/Fetch error: ${message}`,
       };
-    }
+    } finally { clearTimeout(timer); }
   }
 
   /**

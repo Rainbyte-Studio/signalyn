@@ -178,6 +178,11 @@ export interface RetailSource {
   lastCheckedAt?: string;
   lastSuccessAt?: string;
   lastSuccessfulCollectionAt?: string;
+  lastCommittedObservationAt?: string;
+  lastCollectionAttemptAt?: string;
+  lastCollectionErrorClass?: string | null;
+  lastCollectionHttpStatus?: number | null;
+  collectionRetryNotBefore?: number;
   lastAttemptedAt?: string;
   lastHttpStatus?: number;
   lastError?: string;
@@ -306,6 +311,10 @@ export interface RetailCollectionRun {
   totalAttempted: number;
   totalCollected: number;
   newObservations: number;
+  scope?: 'ALL_SOURCES_PRICE_REFRESH' | 'TARGETED_PRICE_REFRESH';
+  skippedRecords?: number;
+  reviewRequiredRecords?: number;
+  failedOrDeniedOperations?: number;
   durationMs: number;
   triggeredBy: 'MANUAL' | 'SCHEDULED' | 'PILOT_SEED';
   errorSummary?: string;
@@ -336,6 +345,8 @@ export interface RetailAdapterResult {
   success: boolean;
   status: RetailSourceStatus;
   httpStatus?: number;
+  retryAfterMs?: number;
+  failureClass?: string;
   error?: string;
   offers: Array<{
     retailerSku: string;
@@ -472,7 +483,10 @@ export interface RetailDiscoveryJob {
   id: string; // e.g. "job-plaisio-1740000000000"
   retailerId: RetailSourceId;
   categories: RetailCategory[];
-  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'PARTIAL' | 'FAILED' | 'ACCESS_BLOCKED' | 'ABORTED';
+  status: 'QUEUED' | 'RUNNING' | 'RETRY_PENDING' | 'COMPLETED' | 'PARTIAL' | 'FAILED' | 'ACCESS_BLOCKED' | 'ABORTED';
+  execution?: { attempts: number; checkpoint: number; checkpointAttempts: number; committedOfferIds: string[];
+    owner?: string; expiresAt?: number; retryAt?: number; lastSuccessfulCheckpoint?: number; errorClass?: string;
+    skipped?: number; reviews?: number; failedCheckpoints?: number; lastCommittedObservationAt?: string };
   strategy: RetailCrawlerStrategy;
   startedAt: string;
   completedAt?: string;

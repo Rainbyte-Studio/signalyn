@@ -18,6 +18,7 @@ export interface CrawlOptions {
   requestDelaySeconds: number;
   timeoutSeconds: number;
   strategy: RetailCrawlerStrategy;
+  signal?: AbortSignal;
   simulatedPages?: Record<number, string>; // For offline/unit test execution
 }
 
@@ -75,6 +76,9 @@ export interface CategoryCrawlSummary {
   strategy: RetailCrawlerStrategy;
   extractionStrategyUsed?: string;
   status: 'COMPLETED' | 'PARTIAL' | 'ACCESS_BLOCKED' | 'FAILED';
+  failureClass?: string;
+  httpStatus?: number;
+  retryAfterMs?: number;
   pagesCrawled: number;
   totalProductsExtracted: number;
   uniqueSkusExtracted: number;

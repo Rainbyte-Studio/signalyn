@@ -1,34 +1,13 @@
-/**
- * Signalyn Retail Price Intelligence - Persistent Discovery Job Service (Phase P1.0)
- * 
- * Cloud Run Resilient Job Orchestration:
- * 1. Bounded execution batches to prevent Cloud Run HTTP request timeouts.
- * 2. Concurrency control and mutex lease locking per retailer.
- * 3. Durable persistence to Firestore collection `retailDiscoveryJobs`.
- * 4. Resumable progression across multiple strategic categories.
- * 5. Transparent terminal state handling (COMPLETED, ACCESS_BLOCKED, FAILED, ABORTED).
- * 6. Daily scheduling governance (requires explicit administrator activation).
- */
-
-import {
-  RetailSourceId,
-  RetailCategory,
-  RetailDiscoveryJob,
-  RetailScheduleConfig,
-  DiscoveredProductItem,
-} from '../../types/retailPrice';
+import { randomUUID } from 'node:crypto';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import type { RetailSourceId, RetailCategory, RetailDiscoveryJob, RetailScheduleConfig } from '../../types/retailPrice';
 import { CategoryCrawler } from './crawlers/categoryCrawler';
+import type { CategoryCrawlSummary } from './crawlers/crawlerTypes';
 import { ingestDiscoveredProducts } from './productDiscoveryEngine';
-import { getRetailSourceConfig, updateRetailSourceConfig } from './retailSourceService';
+import { getRetailSourceConfig } from './retailSourceService';
 import { getServerDb, cleanServerData } from '../serverFirestoreAdapter';
-import { DISCOVERY_RETAILERS } from './targetedCollection';
-
-// In-memory job registry for zero-latency lookups and tests
-const memDiscoveryJobs = new Map<string, RetailDiscoveryJob>();
-
-// Concurrency mutex per retailer (locks expire after 5 minutes in case of ungraceful container termination)
-const activeRetailerLocks = new Map<RetailSourceId, { jobId: string; lockedAt: number }>();
-const LOCK_TTL_MS = 5 * 60 * 1000;
+import { getAthensCurrentDateString } from '../reportingWindow';
+import { DISCOVERY_RETAILERS, RetailCollectionError } from './targetedCollection';
 
 // Default Schedule Config (Strictly disabled until manual discovery succeeds and admin approves)
 let memScheduleConfig: RetailScheduleConfig = {
@@ -44,441 +23,327 @@ let memScheduleConfig: RetailScheduleConfig = {
   requestDelaySeconds: 3,
 };
 
-/**
- * Checks if a retailer is currently locked in an active collection job
- */
-function isRetailerLocked(retailerId: RetailSourceId): { locked: boolean; jobId?: string } {
-  const lock = activeRetailerLocks.get(retailerId);
-  if (!lock) return { locked: false };
-  if (Date.now() - lock.lockedAt > LOCK_TTL_MS) {
-    activeRetailerLocks.delete(retailerId);
-    return { locked: false };
-  }
-  return { locked: true, jobId: lock.jobId };
+type DiscoveryDependencies = {
+  db?: Firestore;
+  source?: typeof getRetailSourceConfig;
+  crawl?: typeof CategoryCrawler.crawlCategory;
+};
+
+const ACTIVE_STATES = new Set<RetailDiscoveryJob['status']>(['QUEUED', 'RUNNING', 'RETRY_PENDING']);
+const STEP_MS = 35_000;
+const MAX_ATTEMPTS = 3;
+const locks = (db: Firestore) => db.collection('retailCollectionLocks');
+const queue = (db: Firestore, retailerId: RetailSourceId) => locks(db).doc('discovery-' + retailerId);
+const collectionGate = (db: Firestore) => locks(db).doc('plaisio-gr');
+const execution = (job: RetailDiscoveryJob): NonNullable<RetailDiscoveryJob['execution']> => job.execution ?? {
+  attempts: 0, checkpoint: Math.max(0, job.categories.indexOf(job.progress.currentCategory ?? job.categories[0])),
+  checkpointAttempts: 0, committedOfferIds: [],
+};
+async function readDiscoverySource(db: Firestore, retailerId: RetailSourceId, override?: DiscoveryDependencies['source']) {
+  if (override) return override(retailerId);
+  const snapshot = await db.collection('retailSources').doc(retailerId).get();
+  if (!snapshot.exists || snapshot.get('enabled') !== true) return null;
+  const defaults = await getRetailSourceConfig(retailerId);
+  if (!defaults) return null;
+  return { ...defaults, ...snapshot.data(), id: retailerId,
+    categoryEndpoints: { ...defaults.categoryEndpoints, ...snapshot.get('categoryEndpoints') } } as Awaited<ReturnType<typeof getRetailSourceConfig>>;
 }
 
-/**
- * Creates and initializes a persistent discovery job for an enabled retailer.
- */
+const bounded = (requested: number | undefined, fallback: number, min: number, max: number) =>
+  Number.isFinite(requested) ? Math.max(min, Math.min(max, Math.trunc(requested!))) : fallback;
+
 export async function createDiscoveryJob(
   retailerId: RetailSourceId,
   options: {
-    categories?: RetailCategory[];
-    maxPages?: number;
-    maxProducts?: number;
-    requestDelaySeconds?: number;
-    timeoutSeconds?: number;
-    strategy?: 'AUTO' | 'STATIC_FETCH' | 'DYNAMIC_STATE' | 'BROWSER_AUTOMATION';
+    categories?: RetailCategory[]; maxPages?: number; maxProducts?: number;
+    requestDelaySeconds?: number; timeoutSeconds?: number; strategy?: RetailDiscoveryJob['strategy'];
     triggeredBy?: 'MANUAL' | 'SCHEDULED';
-  } = {}
+  } = {},
+  dependencies: DiscoveryDependencies = {},
 ): Promise<RetailDiscoveryJob> {
-  if (!DISCOVERY_RETAILERS.includes(retailerId)) throw new Error('Unsupported discovery retailer.');
-  // Check mutex lock
-  const lockCheck = isRetailerLocked(retailerId);
-  if (lockCheck.locked && lockCheck.jobId) {
-    const existingJob = memDiscoveryJobs.get(lockCheck.jobId);
-    if (existingJob && (existingJob.status === 'RUNNING' || existingJob.status === 'QUEUED')) {
-      throw new Error(
-        `Retailer ${retailerId} already has an active discovery job (${lockCheck.jobId}). Concurrency locked.`
-      );
+  if (options.strategy && !['AUTO', 'STATIC_FETCH', 'DYNAMIC_STATE', 'BROWSER_AUTOMATION'].includes(options.strategy)) {
+    throw new RetailCollectionError(400, 'Unsupported discovery strategy.');
+  }
+  if (!DISCOVERY_RETAILERS.includes(retailerId)) throw new RetailCollectionError(400, 'Unsupported discovery retailer.');
+  const db = dependencies.db ?? getServerDb();
+  const source = await readDiscoverySource(db, retailerId, dependencies.source);
+  if (!source?.enabled) throw new RetailCollectionError(409, 'Retail source is disabled or unavailable.');
+  const categories = [...new Set(options.categories?.length ? options.categories : source.coverageCategories
+    .filter(category => source.categoryEndpoints?.[category]?.enabled !== false))];
+  if (!categories.length || categories.some(category => !source.coverageCategories.includes(category) ||
+      source.categoryEndpoints?.[category]?.enabled === false)) {
+    throw new RetailCollectionError(400, 'Discovery requires supported, enabled categories.');
+  }
+  const maxPagesPerCategory = bounded(options.maxPages, 2, 1, 2);
+  const key = options.triggeredBy === 'SCHEDULED' ? getAthensCurrentDateString() + '-scheduled' : randomUUID();
+  const jobRef = db.collection('retailDiscoveryJobs').doc('job-' + retailerId + '-' + key);
+  const queueRef = queue(db, retailerId);
+  return db.runTransaction(async tx => {
+    const [pointer, prior] = await tx.getAll(queueRef, jobRef);
+    if (prior.exists) return prior.data() as RetailDiscoveryJob;
+    const activeId = pointer.get('jobId') as string | undefined;
+    if (activeId) {
+      const active = (await tx.get(db.collection('retailDiscoveryJobs').doc(activeId))).data() as RetailDiscoveryJob | undefined;
+      if (active && ACTIVE_STATES.has(active.status)) {
+        if (JSON.stringify(active.categories) !== JSON.stringify(categories)) {
+          throw new RetailCollectionError(409, 'An active discovery job has a different category scope.');
+        }
+        return active;
+      }
     }
-  }
+    const job: RetailDiscoveryJob = {
+      id: jobRef.id, retailerId, categories, status: 'QUEUED', strategy: options.strategy ?? 'AUTO',
+      startedAt: pointer.readTime.toDate().toISOString(), durationMs: 0, triggeredBy: options.triggeredBy ?? 'MANUAL',
+      execution: { attempts: 0, checkpoint: 0, checkpointAttempts: 0, committedOfferIds: [] },
+      options: {
+        maxPagesPerCategory,
+        maxProductsPerCategory: bounded(options.maxProducts, 50, 5, 50),
+        requestDelaySeconds: bounded(options.requestDelaySeconds, 3, 1, 5),
+        timeoutSeconds: bounded(options.timeoutSeconds, 8, 3, 8),
+      },
+      progress: { currentCategory: categories[0], currentPage: 0, maxPagesTotal: categories.length * maxPagesPerCategory,
+        pagesCrawled: 0, productsDiscovered: 0, productsCreated: 0, offersUpdated: 0, pricesChanged: 0, failedPages: 0 },
+      previewItems: [], errors: [],
+    };
+    tx.create(jobRef, job);
+    tx.set(queueRef, { jobId: job.id });
+    return job;
+  }, { maxAttempts: 5 });
+}
 
-  // Load configured source endpoints
-  const sourceConfig = await getRetailSourceConfig(retailerId);
-  if (!sourceConfig) {
-    throw new Error(`Retail source configuration not found for: ${retailerId}`);
-  }
+export async function executeDiscoveryJobStep(jobId: string, dependencies: DiscoveryDependencies = {}): Promise<RetailDiscoveryJob> {
+  if (!/^job-[\w-]{1,160}$/.test(jobId)) throw new RetailCollectionError(400, 'Invalid discovery job ID.');
+  const db = dependencies.db ?? getServerDb();
+  const jobRef = db.collection('retailDiscoveryJobs').doc(jobId);
+  const gate = collectionGate(db);
+  const owner = randomUUID();
+  const started = Date.now();
+  const claimed = await db.runTransaction(async tx => {
+    const snapshot = await tx.get(jobRef);
+    const job = snapshot.data() as RetailDiscoveryJob | undefined;
+    if (!job) throw new RetailCollectionError(404, 'Discovery job not found.');
+    const state = execution(job);
+    const now = snapshot.readTime.toMillis();
+    if (!ACTIVE_STATES.has(job.status) || (state.retryAt ?? 0) > now) return { job, acquired: false };
+    const pointer = await tx.get(queue(db, job.retailerId));
+    const lock = await tx.get(gate);
+    const source = await tx.get(db.collection('retailSources').doc(job.retailerId));
+    if ((source.get('collectionRetryNotBefore') ?? 0) > now) return { job, acquired: false };
+    if ((pointer.exists && pointer.get('jobId') !== jobId) || lock.get('kind') === 'legacy' ||
+        (lock.get('expiresAt') ?? 0) > now || (state.expiresAt ?? 0) > now) return { job, acquired: false };
+    const expiredId = lock.get('runId');
+    const expired = expiredId ? await tx.get(db.collection('retailCollectionRuns').doc(expiredId)) : undefined;
+    if (expired?.get('status') === 'RUNNING') tx.update(expired.ref, {
+      status: 'TIMED_OUT', completedAt: snapshot.readTime.toDate().toISOString(),
+      durationMs: Math.max(0, now - Date.parse(expired.get('startedAt'))), errorSummary: 'Collection deadline expired.',
+    });
+    if (state.checkpointAttempts >= MAX_ATTEMPTS) {
+      const failed: RetailDiscoveryJob = { ...job, status: job.progress.offersUpdated ? 'PARTIAL' : 'FAILED',
+        completedAt: snapshot.readTime.toDate().toISOString(),
+        errorSummary: 'Checkpoint retry limit reached.', execution: { ...state, errorClass: 'RETRY_LIMIT' } };
+      tx.set(jobRef, cleanServerData(failed));
+      return { job: failed, acquired: false };
+    }
+    job.status = 'RUNNING';
+    job.execution = { ...state, attempts: state.attempts + 1, checkpointAttempts: state.checkpointAttempts + 1,
+      owner, expiresAt: now + STEP_MS, retryAt: undefined };
+    tx.set(jobRef, cleanServerData(job));
+    tx.set(queue(db, job.retailerId), { jobId });
+    tx.set(gate, { kind: 'discovery', owner, expiresAt: job.execution.expiresAt });
+    return { job, acquired: true };
+  }, { maxAttempts: 5 });
+  if (!claimed.acquired) return claimed.job;
+  const job = claimed.job;
+  const checkpoint = execution(job).checkpoint;
+  const category = job.categories[checkpoint];
+  const signal = AbortSignal.timeout(STEP_MS - 2_000);
 
-  if (sourceConfig.enabled === false) {
-    throw new Error(`Retailer ${sourceConfig.name} is currently disabled in Settings.`);
-  }
-
-  // Determine target categories
-  const targetCategories: RetailCategory[] =
-    options.categories && options.categories.length > 0
-      ? options.categories
-      : sourceConfig.coverageCategories.filter((cat) => {
-          const catConfig = sourceConfig.categoryEndpoints?.[cat];
-          return catConfig ? catConfig.enabled !== false : true;
-        });
-
-  if (targetCategories.length === 0) {
-    throw new Error(`No enabled categories configured for discovery on ${sourceConfig.name}.`);
-  }
-
-  const jobId = `job-${retailerId}-${Date.now()}`;
-  const timestamp = new Date().toISOString();
-
-  const maxPages = options.maxPages || sourceConfig.defaultMaxPages || 2;
-  const maxProducts = options.maxProducts || sourceConfig.defaultMaxProducts || 50;
-  const delaySec = options.requestDelaySeconds || sourceConfig.requestDelaySeconds || 3;
-  const timeoutSec = options.timeoutSeconds || sourceConfig.timeoutSeconds || 12;
-
-  const job: RetailDiscoveryJob = {
-    id: jobId,
-    retailerId,
-    categories: targetCategories,
-    status: 'QUEUED',
-    strategy: options.strategy || 'AUTO',
-    startedAt: timestamp,
-    durationMs: 0,
-    triggeredBy: options.triggeredBy || 'MANUAL',
-    options: {
-      maxPagesPerCategory: maxPages,
-      maxProductsPerCategory: maxProducts,
-      requestDelaySeconds: delaySec,
-      timeoutSeconds: timeoutSec,
-    },
-    progress: {
-      currentCategory: targetCategories[0],
-      currentPage: 0,
-      maxPagesTotal: targetCategories.length * maxPages,
-      pagesCrawled: 0,
-      productsDiscovered: 0,
-      productsCreated: 0,
-      offersUpdated: 0,
-      pricesChanged: 0,
-      failedPages: 0,
-    },
-    previewItems: [],
-    errors: [],
+  const fenced = async (tx: Transaction) => {
+    const [snapshot, lock] = await tx.getAll(jobRef, gate);
+    const current = snapshot.data() as RetailDiscoveryJob | undefined;
+    const state = current && execution(current);
+    if (!current || current.status !== 'RUNNING' || state?.owner !== owner || lock.get('owner') !== owner ||
+        (state.expiresAt ?? 0) <= snapshot.readTime.toMillis() || state.checkpoint !== checkpoint) {
+      throw new RetailCollectionError(409, 'Discovery checkpoint lease expired or was cancelled.');
+    }
+    return { current, state, now: snapshot.readTime };
   };
 
-  memDiscoveryJobs.set(jobId, job);
-  activeRetailerLocks.set(retailerId, { jobId, lockedAt: Date.now() });
-
-  // Persist initial job record to Firestore
+  let errorClass: string | undefined;
+  let summary: CategoryCrawlSummary | undefined;
+  let message: string | undefined;
+  let skipped = 0;
+  let previews: RetailDiscoveryJob['previewItems'] = [];
   try {
-    const db = getServerDb();
-    await db.collection('retailDiscoveryJobs').doc(jobId).set(cleanServerData(job));
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    console.warn('[DiscoveryJobService] Initial job Firestore write failed:', errMsg);
-    if (errMsg.includes('PERMISSION_DENIED') || errMsg.includes('insufficient permissions')) {
-      job.status = 'FAILED';
-      job.errorSummary = `Firestore write permission denied: ${errMsg}. Dedicated service account signalyn-backend@signalyn-5406e.iam.gserviceaccount.com requires roles/datastore.user.`;
-      job.errors.push(job.errorSummary);
-      activeRetailerLocks.delete(retailerId);
-    }
-  }
-
-  return job;
-}
-
-/**
- * Executes a single bounded batch step of a discovery job.
- * This runs within Cloud Run request bounds (~3-10s per category) and persists progress.
- */
-export async function executeDiscoveryJobStep(jobId: string): Promise<RetailDiscoveryJob> {
-  const job = await getDiscoveryJob(jobId, true);
-  if (!job) {
-    throw new Error(`Discovery job not found: ${jobId}`);
-  }
-  if (!DISCOVERY_RETAILERS.includes(job.retailerId)) throw new Error('Unsupported discovery retailer.');
-
-  if (job.status !== 'QUEUED' && job.status !== 'RUNNING') {
-    return job;
-  }
-
-  job.status = 'RUNNING';
-  const startTime = Date.now();
-
-  const sourceConfig = await getRetailSourceConfig(job.retailerId);
-  const currentCategory = job.progress.currentCategory || job.categories[0];
-  const catConfig = sourceConfig?.categoryEndpoints?.[currentCategory];
-  const startUrl = catConfig?.url;
-
-  if (!startUrl) {
-    job.errors.push(`Missing configured URL for category ${currentCategory}`);
-    advanceJobCategory(job);
-    return finalizeStep(job, startTime);
-  }
-
-  // Crawl category pages with bounded options
-  const crawlSummary = await CategoryCrawler.crawlCategory(job.retailerId, currentCategory, startUrl, {
-    maxPages: job.options.maxPagesPerCategory,
-    maxProducts: job.options.maxProductsPerCategory,
-    requestDelaySeconds: job.options.requestDelaySeconds,
-    timeoutSeconds: job.options.timeoutSeconds,
-    strategy: job.strategy,
-  });
-
-  job.progress.pagesCrawled += crawlSummary.pagesCrawled;
-  job.progress.failedPages += crawlSummary.failedPages;
-
-  if (crawlSummary.errors.length > 0) {
-    job.errors.push(...crawlSummary.errors);
-  }
-
-  // Handle Perimeter Block (HTTP 401/403)
-  if (crawlSummary.status === 'ACCESS_BLOCKED') {
-    job.status = 'ACCESS_BLOCKED';
-    job.errorSummary = `Perimeter WAF denied access for ${sourceConfig?.name} (${crawlSummary.errors[0] || 'HTTP 403'}). Access blocked.`;
-    job.completedAt = new Date().toISOString();
-    activeRetailerLocks.delete(job.retailerId);
-
-    // Update retailer state
-    if (sourceConfig) {
-      await updateRetailSourceConfig(job.retailerId, {
-        status: 'REQUIRES_AUTHORIZATION',
-        readinessState: 'ACCESS_BLOCKED',
-        lastHttpStatus: 403,
-        lastError: job.errorSummary,
+    const source = await readDiscoverySource(db, job.retailerId, dependencies.source);
+    const endpoint = category && source?.categoryEndpoints?.[category];
+    if (!source?.enabled || endpoint?.enabled === false) errorClass = 'DISABLED';
+    else if (!endpoint?.url) errorClass = 'CONFIGURATION';
+    else {
+      summary = await (dependencies.crawl ?? CategoryCrawler.crawlCategory)(job.retailerId, category, endpoint.url, {
+        maxPages: Math.min(job.options.maxPagesPerCategory, endpoint.maxPagesPerRun ?? 2, 2),
+        maxProducts: Math.min(job.options.maxProductsPerCategory, endpoint.maxProductsPerRun ?? 50, 50),
+        requestDelaySeconds: Math.max(job.options.requestDelaySeconds, source.requestDelaySeconds ?? 0,
+          Math.ceil(60 / (source.rateLimitRpm || 20))),
+        timeoutSeconds: Math.min(job.options.timeoutSeconds, 8),
+        strategy: job.strategy === 'BROWSER_AUTOMATION' ? 'STATIC_FETCH' : job.strategy, signal,
       });
-    }
-
-    return finalizeStep(job, startTime);
-  }
-
-  // Ingest extracted products
-  if (crawlSummary.products.length > 0) {
-    const ingestion = await ingestDiscoveredProducts(job.retailerId, currentCategory, crawlSummary.products);
-
-    job.progress.productsDiscovered += ingestion.productsDiscovered;
-    job.progress.productsCreated += ingestion.productsCreated;
-    job.progress.offersUpdated += ingestion.offersUpdated;
-    job.progress.pricesChanged += ingestion.pricesChanged;
-
-    if (ingestion.persistenceStatus === 'FAILED_PERMISSION_DENIED') {
-      const errMsg = `Firestore write permission denied: ${ingestion.persistenceError || 'PERMISSION_DENIED'}. Target database requires roles/datastore.user on project signalyn-5406e.`;
-      if (!job.errors.includes(errMsg)) {
-        job.errors.push(errMsg);
+      errorClass = summary.failureClass;
+      message = summary.errors[0];
+      if (summary.status === 'ACCESS_BLOCKED') errorClass ??= 'AUTH_REQUIRED';
+      if (summary.status === 'FAILED') errorClass ??= 'SCHEMA_MISMATCH';
+      if (summary.status === 'PARTIAL') errorClass ??= 'PARTIAL';
+      if (signal.aborted) errorClass = 'TIMEOUT';
+      else if (summary.status !== 'ACCESS_BLOCKED' && summary.products.length) {
+        const ingestion = await ingestDiscoveredProducts(job.retailerId, category, summary.products, db, async (tx, offerId) => {
+          const { current, state } = await fenced(tx);
+          signal.throwIfAborted();
+          const sourceDoc = await tx.get(db.collection('retailSources').doc(job.retailerId));
+          if (!sourceDoc.exists || sourceDoc.get('enabled') === false) throw new Error('Source disabled before commit.');
+          if (state.committedOfferIds.includes(offerId)) return false;
+          return change => {
+            if (change.recordedAt > (sourceDoc.get('lastCommittedObservationAt') ?? '')) {
+              tx.update(sourceDoc.ref, { lastCommittedObservationAt: change.recordedAt, lastSuccessfulCollectionAt: change.recordedAt });
+            }
+            tx.update(jobRef, {
+              'execution.committedOfferIds': [...state.committedOfferIds, offerId],
+              'execution.lastCommittedObservationAt': change.recordedAt,
+              'execution.reviews': (state.reviews ?? 0) + Number(change.review),
+              'progress.offersUpdated': current.progress.offersUpdated + 1,
+              'progress.productsCreated': current.progress.productsCreated + Number(change.product),
+              'progress.pricesChanged': current.progress.pricesChanged + Number(change.priceChanged),
+            });
+          };
+        });
+        previews = ingestion.previewItems;
+        skipped = Math.max(0, ingestion.productsDiscovered - ingestion.offersUpdated);
+        if (ingestion.persistenceStatus !== 'PERSISTED_TO_FIRESTORE') {
+          errorClass = signal.aborted ? 'TIMEOUT' : 'PERSISTENCE';
+          message = ingestion.persistenceError;
+        }
       }
-      job.errorSummary = errMsg;
-      job.status = 'FAILED';
-      job.completedAt = new Date().toISOString();
-      activeRetailerLocks.delete(job.retailerId);
-      return finalizeStep(job, startTime);
-    }
-
-    // Deduplicate preview items
-    const existingSkus = new Set(job.previewItems.map((p) => p.retailerSku));
-    ingestion.previewItems.forEach((item) => {
-      if (!existingSkus.has(item.retailerSku)) {
-        existingSkus.add(item.retailerSku);
-        job.previewItems.push(item);
-      }
-    });
-  }
-
-  // Persist category extraction diagnostics back to RetailSourceConfig
-  if (sourceConfig && sourceConfig.categoryEndpoints?.[currentCategory]) {
-    const prevEp = sourceConfig.categoryEndpoints[currentCategory];
-    const hasExtractedProducts = crawlSummary.products.length > 0;
-    const nowIso = new Date().toISOString();
-    const preservedHistoricalError =
-      sourceConfig.lastHttpError ||
-      sourceConfig.lastError ||
-      (job.retailerId !== 'plaisio-gr'
-        ? 'Historical P0 static probe HTTP 403 WAF (resolved via P1.2 dynamic adapter)'
-        : undefined);
-
-    await updateRetailSourceConfig(job.retailerId, {
-      status: hasExtractedProducts ? 'ACTIVE' : sourceConfig.status,
-      readinessState: hasExtractedProducts ? 'LIVE_READY' : sourceConfig.readinessState,
-      lastSuccessAt: hasExtractedProducts ? nowIso : sourceConfig.lastSuccessAt,
-      lastDiscoveryAt: nowIso,
-      lastDiscoveryStatus: hasExtractedProducts ? 'COMPLETED' : sourceConfig.lastDiscoveryStatus,
-      lastHttpStatus: 200,
-      lastError: hasExtractedProducts ? undefined : sourceConfig.lastError,
-      lastHttpError: preservedHistoricalError,
-      categoryEndpoints: {
-        ...sourceConfig.categoryEndpoints,
-        [currentCategory]: {
-          ...prevEp,
-          status: hasExtractedProducts ? 'LIVE_VERIFIED' : 'UNVERIFIED',
-          validationStatus: hasExtractedProducts ? 'VALID_CATEGORY' : 'UNVERIFIED',
-          productsDetected: crawlSummary.products.length,
-          categoryMatchCount: crawlSummary.products.length,
-          extractionStrategy: crawlSummary.extractionStrategyUsed,
-          pagesProcessed: crawlSummary.pagesCrawled,
-          extractionErrors: crawlSummary.errors.length > 0 ? crawlSummary.errors : undefined,
-          lastDiscoveredAt: nowIso,
-          lastDiscoveredCount: crawlSummary.products.length,
-          lastHttpStatus: 200,
-          validationEvidence: hasExtractedProducts
-            ? `HTTP 200 verified at ${startUrl} [${crawlSummary.extractionStrategyUsed || 'AUTO'}]: extracted ${crawlSummary.products.length} products across ${crawlSummary.pagesCrawled} page(s).`
-            : `HTTP 200 at ${startUrl}, 0 products extracted (${crawlSummary.errors.join('; ') || 'No items found'}). Left UNVERIFIED.`,
-        },
-      },
-    });
-  }
-
-  // Advance to next category
-  advanceJobCategory(job);
-
-  return finalizeStep(job, startTime);
-}
-
-/**
- * Advances the job to its next pending category or completes the job.
- */
-function advanceJobCategory(job: RetailDiscoveryJob): void {
-  const currentIndex = job.categories.indexOf(job.progress.currentCategory || job.categories[0]);
-  if (currentIndex >= 0 && currentIndex < job.categories.length - 1) {
-    job.progress.currentCategory = job.categories[currentIndex + 1];
-  } else {
-    // All categories traversed
-    job.status = job.progress.productsDiscovered > 0 ? 'COMPLETED' : job.progress.failedPages > 0 ? 'FAILED' : 'PARTIAL';
-    job.completedAt = new Date().toISOString();
-    activeRetailerLocks.delete(job.retailerId);
-  }
-}
-
-/**
- * Persists updated job step metrics to Firestore and memory.
- */
-async function finalizeStep(job: RetailDiscoveryJob, stepStartTime: number): Promise<RetailDiscoveryJob> {
-  job.durationMs += Date.now() - stepStartTime;
-  memDiscoveryJobs.set(job.id, job);
-
-  try {
-    const db = getServerDb();
-    await db.collection('retailDiscoveryJobs').doc(job.id).set(cleanServerData(job), { merge: true });
-
-    // Update RetailSource stats
-    const source = await getRetailSourceConfig(job.retailerId);
-    if (source) {
-      await db.collection('retailSources').doc(job.retailerId).set(
-        cleanServerData({
-          lastDiscoveryAt: new Date().toISOString(),
-          lastDiscoveryStatus: job.status,
-          lastDiscoveryStats: {
-            pagesCrawled: job.progress.pagesCrawled,
-            productsFound: job.progress.productsDiscovered,
-            productsCreated: job.progress.productsCreated,
-            offersUpdated: job.progress.offersUpdated,
-            pricesChanged: job.progress.pricesChanged,
-            failedPages: job.progress.failedPages,
-            durationMs: job.durationMs,
-            errors: job.errors.slice(-5),
-          },
-        }),
-        { merge: true }
-      );
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`[DiscoveryJobService] Job ${job.id} Firestore sync failed:`, msg);
-    if (msg.includes('PERMISSION_DENIED') || msg.includes('insufficient permissions')) {
-      job.status = 'FAILED';
-      job.errorSummary = `Firestore write denied: ${msg}. Dedicated service account signalyn-backend@signalyn-5406e.iam.gserviceaccount.com requires roles/datastore.user.`;
-      if (!job.errors.includes(job.errorSummary)) {
-        job.errors.push(job.errorSummary);
-      }
-      activeRetailerLocks.delete(job.retailerId);
-    }
-  }
-
-  return job;
-}
-
-/**
- * Runs a full discovery job across all categories (used in test suites or automated runs)
- */
-export async function runFullDiscoveryJob(
-  retailerId: RetailSourceId,
-  options: Parameters<typeof createDiscoveryJob>[1] = {}
-): Promise<RetailDiscoveryJob> {
-  let job = await createDiscoveryJob(retailerId, options);
-
-  while (job.status === 'QUEUED' || job.status === 'RUNNING') {
-    job = await executeDiscoveryJobStep(job.id);
-  }
-
-  return job;
-}
-
-/**
- * Retrieves a discovery job by ID
- */
-export async function getDiscoveryJob(jobId: string, requirePersisted = false): Promise<RetailDiscoveryJob | null> {
-
-  try {
-    const db = getServerDb();
-    const doc = await db.collection('retailDiscoveryJobs').doc(jobId).get();
-    if (doc.exists) {
-      const data = doc.data() as RetailDiscoveryJob;
-      memDiscoveryJobs.set(jobId, data);
-      return data;
     }
   } catch (error) {
-    if (requirePersisted) throw error;
-    return memDiscoveryJobs.get(jobId) ?? null;
+    errorClass = signal.aborted ? 'TIMEOUT' : 'PERSISTENCE';
+    message = error instanceof Error ? error.message : 'Discovery checkpoint failed.';
   }
 
+  return db.runTransaction(async tx => {
+    const { current, state, now } = await fenced(tx);
+    const time = now.toMillis();
+    const retryable = ['RATE_LIMITED', 'SERVER_ERROR', 'TIMEOUT', 'NETWORK', 'PERSISTENCE'].includes(errorClass ?? '');
+    const denied = ['AUTH_REQUIRED', 'HTTP_401', 'HTTP_403', 'DISABLED'].includes(errorClass ?? '');
+    const retry = retryable && state.checkpointAttempts < MAX_ATTEMPTS;
+    const nextIndex = retry ? checkpoint : checkpoint + 1;
+    current.progress.pagesCrawled += summary?.pagesCrawled ?? 0;
+    current.progress.failedPages += Math.max(summary?.failedPages ?? 0, Number(!!errorClass));
+    if (!retry) current.progress.productsDiscovered += summary?.products.length ?? 0;
+    const previewBySku = new Map([...current.previewItems, ...previews].map(item => [item.retailerSku, item]));
+    current.previewItems = [...previewBySku.values()].slice(-50);
+    current.durationMs += Date.now() - started;
+    current.execution = { ...state, owner: undefined, expiresAt: undefined, errorClass,
+      retryAt: retry ? time + Math.max((summary?.retryAfterMs ?? 0), 1000 * 2 ** state.checkpointAttempts) : undefined,
+      checkpoint: nextIndex, checkpointAttempts: retry ? state.checkpointAttempts : 0,
+      committedOfferIds: retry ? state.committedOfferIds : [],
+      lastSuccessfulCheckpoint: !errorClass ? checkpoint : state.lastSuccessfulCheckpoint,
+      failedCheckpoints: (state.failedCheckpoints ?? 0) + Number(!retry && !!errorClass),
+      skipped: (state.skipped ?? 0) + (retry ? 0 : Math.max(0, skipped - state.committedOfferIds.length)),
+    };
+    current.errorSummary = errorClass ? (message ?? errorClass).slice(0, 500) : undefined;
+    if (current.errorSummary) current.errors = [...current.errors, current.errorSummary].slice(-20);
+    current.progress.currentCategory = current.categories[nextIndex];
+    current.status = denied ? (current.progress.offersUpdated ? 'PARTIAL' : 'ACCESS_BLOCKED')
+      : retry ? 'RETRY_PENDING' : nextIndex < current.categories.length ? 'QUEUED'
+      : current.execution.failedCheckpoints ? (current.progress.offersUpdated ? 'PARTIAL' : 'FAILED')
+      : 'COMPLETED';
+    if (!ACTIVE_STATES.has(current.status)) current.completedAt = now.toDate().toISOString();
+    tx.set(jobRef, cleanServerData(current));
+    tx.delete(gate);
+    tx.set(db.collection('retailSources').doc(job.retailerId), cleanServerData({
+      lastCollectionAttemptAt: now.toDate().toISOString(),
+      lastCollectionErrorClass: errorClass ?? null,
+      lastCollectionHttpStatus: summary?.httpStatus ?? null,
+      ...(errorClass === 'RATE_LIMITED' ? { collectionRetryNotBefore:
+        time + Math.max(summary?.retryAfterMs ?? 0, 1000 * 2 ** state.checkpointAttempts) } : {}),
+      ...(state.committedOfferIds.length ? { lastCommittedObservationAt: state.lastCommittedObservationAt,
+        lastSuccessfulCollectionAt: state.lastCommittedObservationAt } : {}),
+      lastDiscoveryAt: now.toDate().toISOString(), lastDiscoveryStatus: current.status,
+      lastDiscoveryStats: { pagesCrawled: current.progress.pagesCrawled, productsFound: current.progress.productsDiscovered,
+        productsCreated: current.progress.productsCreated, offersUpdated: current.progress.offersUpdated,
+        pricesChanged: current.progress.pricesChanged, failedPages: current.progress.failedPages,
+        durationMs: current.durationMs, errors: current.errors.slice(-5) },
+    }), { merge: true });
+    return current;
+  }, { maxAttempts: 5 });
+}
+
+export async function advanceQueuedRetailDiscovery(retailers: readonly RetailSourceId[], dependencies: DiscoveryDependencies = {}) {
+  const db = dependencies.db ?? getServerDb();
+  if (!retailers.length) return null;
+  const pointers = await db.getAll(...[...new Set(retailers)].map(id => queue(db, id)));
+  for (const pointer of pointers) {
+    const id = pointer.get('jobId') as string | undefined;
+    if (!id) continue;
+    const job = (await db.collection('retailDiscoveryJobs').doc(id).get()).data() as RetailDiscoveryJob | undefined;
+    if (!job || !ACTIVE_STATES.has(job.status) || (job.execution?.retryAt ?? 0) > Date.now() ||
+        (job.execution?.expiresAt ?? 0) > Date.now()) continue;
+    const source = await db.collection('retailSources').doc(job.retailerId).get();
+    if ((source.get('collectionRetryNotBefore') ?? 0) > Date.now()) continue;
+    return executeDiscoveryJobStep(id, { ...dependencies, db });
+  }
   return null;
 }
 
-/**
- * Retrieves latest discovery job for a retailer
- */
-export async function getLatestDiscoveryJobForRetailer(
-  retailerId: RetailSourceId
-): Promise<RetailDiscoveryJob | null> {
-  const jobs = Array.from(memDiscoveryJobs.values()).filter((j) => j.retailerId === retailerId);
-  if (jobs.length > 0) {
-    jobs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-    return jobs[0];
-  }
-
-  try {
-    const db = getServerDb();
-    const snap = await db
-      .collection('retailDiscoveryJobs')
-      .where('retailerId', '==', retailerId)
-      .orderBy('startedAt', 'desc')
-      .limit(1)
-      .get();
-
-    if (!snap.empty) {
-      const job = snap.docs[0].data() as RetailDiscoveryJob;
-      memDiscoveryJobs.set(job.id, job);
-      return job;
-    }
-  } catch {
-    // Graceful fallback
-  }
-
-  return null;
+export async function getDiscoveryJob(jobId: string, _requirePersisted = false): Promise<RetailDiscoveryJob | null> {
+  const doc = await getServerDb().collection('retailDiscoveryJobs').doc(jobId).get();
+  return (doc.data() as RetailDiscoveryJob | undefined) ?? null;
 }
 
-/**
- * Aborts an active discovery job
- */
-export async function abortDiscoveryJob(jobId: string): Promise<RetailDiscoveryJob | null> {
-  const job = memDiscoveryJobs.get(jobId);
-  if (!job) return null;
+export async function getLatestDiscoveryJobForRetailer(retailerId: RetailSourceId): Promise<RetailDiscoveryJob | null> {
+  const db = getServerDb();
+  const pointer = await queue(db, retailerId).get();
+  if (pointer.get('jobId')) return getDiscoveryJob(pointer.get('jobId'));
+  const snapshot = await db.collection('retailDiscoveryJobs').where('retailerId', '==', retailerId)
+    .orderBy('startedAt', 'desc').limit(1).get();
+  return (snapshot.docs[0]?.data() as RetailDiscoveryJob | undefined) ?? null;
+}
 
-  job.status = 'ABORTED';
-  job.completedAt = new Date().toISOString();
-  activeRetailerLocks.delete(job.retailerId);
-
-  try {
-    const db = getServerDb();
-    await db.collection('retailDiscoveryJobs').doc(jobId).set(cleanServerData(job), { merge: true });
-  } catch {
-    // Graceful fallback
-  }
-
-  return job;
+export async function abortDiscoveryJob(jobId: string, db = getServerDb()): Promise<RetailDiscoveryJob | null> {
+  const ref = db.collection('retailDiscoveryJobs').doc(jobId);
+  return db.runTransaction(async tx => {
+    const snapshot = await tx.get(ref);
+    const job = snapshot.data() as RetailDiscoveryJob | undefined;
+    if (!job || !ACTIVE_STATES.has(job.status)) return job ?? null;
+    const state = execution(job);
+    const result: RetailDiscoveryJob = { ...job, status: 'ABORTED', completedAt: snapshot.readTime.toDate().toISOString(),
+      execution: { ...state, owner: undefined, expiresAt: undefined, retryAt: undefined } };
+    tx.set(ref, cleanServerData(result));
+    // Keep the shared lease until expiry while an aborted worker may still be unwinding.
+    return result;
+  }, { maxAttempts: 5 });
 }
 
 /**
  * Retrieves Schedule Configuration
  */
-export async function getRetailScheduleConfig(): Promise<RetailScheduleConfig> {
+export async function getRetailScheduleConfig(requirePersisted = false): Promise<RetailScheduleConfig> {
   try {
     const db = getServerDb();
     const doc = await db.collection('settings').doc('retailScheduleConfig').get();
+    if (!doc.exists && requirePersisted) return { ...memScheduleConfig, enabled: false, approvedByAdmin: false, status: 'DISABLED_PENDING_ADMIN_APPROVAL' };
+    if (doc.exists && requirePersisted) {
+      const stored = doc.data() as Partial<RetailScheduleConfig>;
+      return { ...memScheduleConfig, ...stored, enabled: stored.enabled === true, approvedByAdmin: stored.approvedByAdmin === true,
+        status: stored.status ?? 'DISABLED_PENDING_ADMIN_APPROVAL', targetRetailers: Array.isArray(stored.targetRetailers) ? stored.targetRetailers : [] };
+    }
     if (doc.exists) {
       memScheduleConfig = {
         ...memScheduleConfig,
         ...(doc.data() as Partial<RetailScheduleConfig>),
       };
     }
-  } catch {
+  } catch (error) {
+    if (requirePersisted) throw error;
     // Use memory defaults
   }
 
