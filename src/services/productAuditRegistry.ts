@@ -16,6 +16,8 @@
 
 import {
   Product,
+  ProductVerification,
+  ProductEvidenceClaim,
   ProductLifecycleStatus,
   ProductEntryType,
   ProductLifecycleFilter,
@@ -829,11 +831,13 @@ export function matchesLifecycleFilter(
     return lifecycle === 'RELEASED' || lifecycle === 'ANNOUNCED';
   }
 
-  if ((filter as string) === 'RELEASED') {
+  if (filter === 'RUMORED') return lifecycle === 'RUMORED';
+
+  if (filter === 'RELEASED') {
     return lifecycle === 'RELEASED';
   }
 
-  if ((filter as string) === 'ANNOUNCED') {
+  if (filter === 'ANNOUNCED') {
     return lifecycle === 'ANNOUNCED';
   }
 
@@ -858,7 +862,110 @@ export function filterProductsByLifecycle(
   filter: ProductLifecycleFilter = 'ALL'
 ): Product[] {
   if (filter === 'ALL') return products;
-  return products.filter((p) => matchesLifecycleFilter(p.lifecycle, filter));
+  return products.filter(p => filter === 'VERIFIED_ACTIVE'
+    ? productVerificationStatus(p).verifiedActive : matchesLifecycleFilter(p.lifecycle, filter));
+}
+
+export function productEntryTypeFromLevel(level: Product['entityLevel']): ProductEntryType | undefined {
+  return level === 'PRODUCT_MODEL' ? 'INDIVIDUAL_MODEL' :
+    level === 'PRODUCT_FAMILY' || level === 'PRODUCT_SERIES' ? level : undefined;
+}
+
+export const PRODUCT_EVIDENCE_CLAIMS: readonly ProductEvidenceClaim[] = [
+  'EXISTENCE', 'ANNOUNCEMENT', 'COMMERCIAL_RELEASE', 'DISCONTINUATION',
+  'MARKET_AVAILABILITY', 'RETAIL_LISTING', 'RETAIL_STOCK',
+];
+
+export function isProductEvidenceUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+export function isProductVerification(record: unknown, productId: string): record is ProductVerification {
+  if (!record || typeof record !== 'object') return false;
+  const entry = record as Partial<ProductVerification>;
+  const nonblank = (value: unknown) => typeof value === 'string' && Boolean(value.trim());
+  if (!nonblank(entry.id) || entry.productId !== productId ||
+      !entry.claim || !PRODUCT_EVIDENCE_CLAIMS.includes(entry.claim) ||
+      !entry.evidenceType || !['MANUFACTURER', 'RETAILER', 'DOCUMENT'].includes(entry.evidenceType) ||
+      !nonblank(entry.source) || !nonblank(entry.reviewedBy) || !nonblank(entry.provenance) ||
+      (entry.sourceUrl !== undefined && !isProductEvidenceUrl(entry.sourceUrl)) ||
+      (entry.sourceId !== undefined && !nonblank(entry.sourceId)) ||
+      (!entry.sourceUrl && !entry.sourceId) ||
+      (entry.scope !== 'GLOBAL' && entry.scope !== 'GR') ||
+      (entry.decision !== 'VERIFIED' && entry.decision !== 'REJECTED') ||
+      (entry.decision === 'VERIFIED' && entry.claimAttested !== true) ||
+      typeof entry.verifiedAt !== 'string' || !Number.isFinite(Date.parse(entry.verifiedAt))) return false;
+  if (entry.lifecycleTransition !== undefined &&
+      (entry.decision !== 'VERIFIED' || productLifecycleEvidenceClaim(entry.lifecycleTransition) !== entry.claim)) return false;
+  if (entry.claim === 'ANNOUNCEMENT' || entry.claim === 'COMMERCIAL_RELEASE' || entry.claim === 'DISCONTINUATION') {
+    return entry.scope === 'GLOBAL' && entry.evidenceType === 'MANUFACTURER';
+  }
+  if (entry.claim === 'MARKET_AVAILABILITY') return entry.evidenceType !== 'DOCUMENT';
+  if (entry.claim === 'RETAIL_LISTING' || entry.claim === 'RETAIL_STOCK') return entry.evidenceType === 'RETAILER';
+  return true;
+}
+
+export function productLifecycleEvidenceClaim(lifecycle: ProductLifecycleStatus | undefined): ProductEvidenceClaim | undefined {
+  if (lifecycle === 'ANNOUNCED') return 'ANNOUNCEMENT';
+  if (lifecycle === 'RELEASED') return 'COMMERCIAL_RELEASE';
+  if (lifecycle === 'DISCONTINUED') return 'DISCONTINUATION';
+}
+
+export function productVerificationStatus(product: Product) {
+  const audit = Object.hasOwn(CANONICAL_PRODUCT_AUDIT_MAP, product.id) ? CANONICAL_PRODUCT_AUDIT_MAP[product.id] : undefined;
+  const lifecycle = product.lifecycle || audit?.lifecycle || 'UNKNOWN';
+  const records = Array.isArray(product.verificationRecords) ? product.verificationRecords : [];
+  const idCounts = new Map<string, number>();
+  for (const record of records) {
+    if (typeof record?.id === 'string') idCounts.set(record.id, (idCounts.get(record.id) || 0) + 1);
+  }
+  const accepted = records.filter(record => isProductVerification(record, product.id) && idCounts.get(record.id) === 1);
+  const latest = new Map<string, ProductVerification>();
+  for (const record of accepted) {
+    const key = record.scope + ':' + record.claim;
+    const previous = latest.get(key);
+    const time = Date.parse(record.verifiedAt);
+    const priorTime = previous && Date.parse(previous.verifiedAt);
+    if (!previous || time > (priorTime ?? -Infinity) ||
+        (time === priorTime && (record.decision !== previous.decision
+          ? record.decision === 'REJECTED'
+          : record.id > previous.id))) latest.set(key, record);
+  }
+  const claim = productLifecycleEvidenceClaim(lifecycle);
+  const decision = claim ? latest.get('GLOBAL:' + claim) : undefined;
+  const staticSupported = Boolean(audit && audit.lifecycle === lifecycle &&
+    (lifecycle === 'RELEASED' || lifecycle === 'ANNOUNCED') &&
+    (audit.evidenceType.startsWith('OFFICIAL_') || audit.evidenceType === 'COMMERCIAL_PORTFOLIO_FAMILY') &&
+    isProductEvidenceUrl(audit.evidenceUrl));
+  const lifecycleVerified = Boolean(claim && (decision ? decision.decision === 'VERIFIED' : staticSupported));
+  const greekMarketClaim = latest.get('GR:MARKET_AVAILABILITY');
+  const greekMarket = greekMarketClaim
+    ? greekMarketClaim.decision === 'VERIFIED'
+      ? greekMarketClaim.evidenceType === 'MANUFACTURER' ? 'OFFICIAL' : 'RETAIL_CONFIRMED'
+      : 'UNKNOWN'
+    : audit?.greekMarketAvailability?.status ?? 'UNKNOWN';
+  return {
+    audited: Boolean(audit || accepted.length),
+    lifecycleVerified,
+    verifiedActive: product.active && lifecycleVerified && (lifecycle === 'RELEASED' || lifecycle === 'ANNOUNCED'),
+    invalidRecords: records.length - accepted.length,
+    greekMarket: greekMarket as MarketAvailabilityStatus,
+    source: decision ? 'REVIEWED' : staticSupported ? 'STATIC_AUDIT' : 'UNVERIFIED',
+  };
+}
+
+export interface ProductIntegrityIssue {
+  productId: string;
+  record: string;
+  rule: string;
+  severity: 'ERROR' | 'WARNING';
+  remediation: string;
 }
 
 export interface CatalogIntegrityAuditReport {
@@ -876,6 +983,7 @@ export interface CatalogIntegrityAuditReport {
   greekMarketBreakdown: Record<MarketAvailabilityStatus, number>;
   hasGroundingEvidenceCount: number;
   issues: string[];
+  findings: ProductIntegrityIssue[];
   isValid: boolean;
 }
 
@@ -893,129 +1001,70 @@ export interface CatalogIntegrityAuditReport {
  * 8. Greek market status must distinguish OFFICIAL, RETAIL_CONFIRMED, and UNKNOWN without fabricating absence
  */
 export function validateProductCatalogIntegrity(products: Product[]): CatalogIntegrityAuditReport {
-  const issues: string[] = [];
-  const seenIds = new Set<string>();
-
-  let releasedCount = 0;
-  let announcedCount = 0;
-  let rumoredCount = 0;
-  let discontinuedCount = 0;
-  let prototypeCount = 0;
-  let unknownCount = 0;
+  const findings: ProductIntegrityIssue[] = [];
+  const seen = new Set<string>();
+  const stats = getProductCatalogStatistics(products);
   let auditedProductsCount = 0;
   let hasGroundingEvidenceCount = 0;
+  for (const product of products) {
+    const add = (rule: string, remediation: string, severity: ProductIntegrityIssue['severity'] = 'ERROR') =>
+      findings.push({ productId: product.id, record: product.catalogDocumentId || product.id, rule, severity, remediation });
 
-  const entryTypeCounts: Record<ProductEntryType, number> = {
-    INDIVIDUAL_MODEL: 0,
-    PRODUCT_SERIES: 0,
-    PRODUCT_FAMILY: 0,
-    PLACEHOLDER: 0,
-  };
-
-  const greekMarketBreakdown: Record<MarketAvailabilityStatus, number> = {
-    OFFICIAL: 0,
-    RETAIL_CONFIRMED: 0,
-    UNKNOWN: 0,
-    UNAVAILABLE: 0,
-  };
-
-  for (const p of products) {
-    // Check ID schema
-    if (!p.id || !/^prod-[a-z0-9]+-[a-z0-9_-]+$/.test(p.id)) {
-      issues.push(`Product ${p.name || '(unnamed)'} has invalid ID schema: "${p.id}"`);
+    if (!/^prod-[a-z0-9]+-[a-z0-9_-]+$/.test(product.id)) add('INVALID_ID', 'Review invalid ID schema against canonical relationships.');
+    if (seen.has(product.id)) add('DUPLICATE_ID', 'Duplicate product ID. Inspect source records before deciding which is authoritative.');
+    seen.add(product.id);
+    const verification = productVerificationStatus(product);
+    if (verification.audited) auditedProductsCount++;
+    else add('MISSING_AUDIT', 'Record a sourced verification decision for this product.', 'WARNING');
+    if (verification.invalidRecords || (product.verificationRecords !== undefined && !Array.isArray(product.verificationRecords))) {
+      add('INVALID_EVIDENCE', 'Review evidence identity, source, claim, scope, reviewer and timestamp.');
     }
-
-    // Check duplicate ID
-    if (seenIds.has(p.id)) {
-      issues.push(`Duplicate product ID detected: "${p.id}"`);
+    const lifecycle = product.lifecycle || CANONICAL_PRODUCT_AUDIT_MAP[product.id]?.lifecycle || 'UNKNOWN';
+    if (!['RELEASED', 'ANNOUNCED', 'DISCONTINUED', 'RUMORED', 'PROTOTYPE', 'UNKNOWN'].includes(lifecycle)) {
+      add('INVALID_LIFECYCLE', 'Use a supported lifecycle classification.');
     }
-    seenIds.add(p.id);
-
-    // Audit metadata check
-    const audit = CANONICAL_PRODUCT_AUDIT_MAP[p.id];
-    if (audit) {
-      auditedProductsCount++;
-    } else {
-      issues.push(`Product "${p.name}" (${p.id}) lacks authoritative audit metadata entry`);
-    }
-
-    const lifecycle: ProductLifecycleStatus = p.lifecycle || audit?.lifecycle || 'UNKNOWN';
-    const entryType: ProductEntryType = p.entryType || audit?.entryType || 'INDIVIDUAL_MODEL';
-
-    // Lifecycle count
-    switch (lifecycle) {
-      case 'RELEASED':
-        releasedCount++;
-        break;
-      case 'ANNOUNCED':
-        announcedCount++;
-        break;
-      case 'RUMORED':
-        rumoredCount++;
-        break;
-      case 'DISCONTINUED':
-        discontinuedCount++;
-        break;
-      case 'PROTOTYPE':
-        prototypeCount++;
-        break;
-      default:
-        unknownCount++;
-        break;
-    }
-
-    // Entry type count
-    if (entryTypeCounts[entryType] !== undefined) {
-      entryTypeCounts[entryType]++;
-    } else {
-      entryTypeCounts.INDIVIDUAL_MODEL++;
-    }
-
-    // Grounding Evidence Check
-    const rationale = p.evidenceRationale || audit?.evidenceRationale;
-    const evidenceType = p.evidenceType || audit?.evidenceType;
-    if (rationale && rationale.length > 10 && evidenceType && evidenceType !== 'UNVERIFIED') {
+    if (verification.lifecycleVerified || (verification.audited && (lifecycle === 'RUMORED' || lifecycle === 'PROTOTYPE'))) {
       hasGroundingEvidenceCount++;
-    } else if (lifecycle === 'RELEASED' || lifecycle === 'ANNOUNCED') {
-      issues.push(`Commercial/Announced product "${p.name}" (${p.id}) lacks grounded evidence rationale or evidenceType`);
+    } else if (['RELEASED', 'ANNOUNCED', 'DISCONTINUED'].includes(lifecycle)) {
+      add('UNSUPPORTED_LIFECYCLE', 'Verify the specific lifecycle claim with attributable manufacturer evidence.');
     }
-
-    // Umbrella series check
-    if (
-      (p.name.toLowerCase().includes('series') || p.name.toLowerCase().includes('family')) &&
-      entryType === 'INDIVIDUAL_MODEL'
-    ) {
-      issues.push(`Umbrella series "${p.name}" (${p.id}) should have entryType PRODUCT_SERIES or PRODUCT_FAMILY`);
+    const fromLevel = productEntryTypeFromLevel(product.entityLevel);
+    const entryType = product.entryType || fromLevel || CANONICAL_PRODUCT_AUDIT_MAP[product.id]?.entryType || 'INDIVIDUAL_MODEL';
+    if ((product.entityLevel && !fromLevel) ||
+        (product.entryType && !['INDIVIDUAL_MODEL', 'PRODUCT_FAMILY', 'PRODUCT_SERIES', 'PLACEHOLDER'].includes(product.entryType)) ||
+        (fromLevel && fromLevel !== entryType && !(fromLevel === 'PRODUCT_FAMILY' && entryType === 'PLACEHOLDER')) ||
+        (/\b(?:series|family)$/i.test(product.name || '') && entryType === 'INDIVIDUAL_MODEL')) {
+      add('ENTITY_LEVEL_CONFLICT', 'Reconcile model, series and family classifications.');
     }
-
-    // Greek market tracking
-    const grMarket = p.greekMarketAvailability?.status || audit?.greekMarketAvailability?.status || 'UNKNOWN';
-    if (greekMarketBreakdown[grMarket] !== undefined) {
-      greekMarketBreakdown[grMarket]++;
-    } else {
-      greekMarketBreakdown.UNKNOWN++;
+    if (product.greekMarketAvailability && product.greekMarketAvailability.status !== 'UNKNOWN' &&
+        product.greekMarketAvailability.status !== verification.greekMarket) {
+      add('UNSUPPORTED_GREEK_MARKET', 'Verify Greek market availability independently of listing, stock and global lifecycle.', 'WARNING');
     }
   }
-
-  const verifiedActiveCount = releasedCount + announcedCount;
-  const rumoredOrUnverifiedCount = rumoredCount + prototypeCount + unknownCount + discontinuedCount;
-
+  const issues = findings.map(finding => finding.productId + ': ' + finding.remediation);
   return {
     totalProducts: products.length,
     auditedProductsCount,
-    releasedCount,
-    announcedCount,
-    rumoredCount,
-    discontinuedCount,
-    prototypeCount,
-    unknownCount,
-    entryTypeCounts,
-    verifiedActiveCount,
-    rumoredOrUnverifiedCount,
-    greekMarketBreakdown,
+    releasedCount: stats.released,
+    announcedCount: stats.announced,
+    rumoredCount: products.filter(product => (product.lifecycle || CANONICAL_PRODUCT_AUDIT_MAP[product.id]?.lifecycle) === 'RUMORED').length,
+    discontinuedCount: stats.discontinued,
+    prototypeCount: stats.prototype,
+    unknownCount: stats.unknown,
+    entryTypeCounts: {
+      INDIVIDUAL_MODEL: stats.individualModels, PRODUCT_SERIES: stats.productSeries,
+      PRODUCT_FAMILY: stats.productFamilies, PLACEHOLDER: stats.placeholders,
+    },
+    verifiedActiveCount: stats.verifiedActive,
+    rumoredOrUnverifiedCount: stats.rumoredOrUnverified,
+    greekMarketBreakdown: {
+      OFFICIAL: stats.greekMarketOfficial, RETAIL_CONFIRMED: stats.greekMarketRetailConfirmed,
+      UNKNOWN: stats.greekMarketUnknown, UNAVAILABLE: stats.greekMarketUnavailable,
+    },
     hasGroundingEvidenceCount,
     issues,
-    isValid: issues.length === 0,
+    findings,
+    isValid: findings.length === 0,
   };
 }
 
@@ -1062,6 +1111,7 @@ export function getProductCatalogStatistics(products: Product[]): CatalogStatist
   let productFamilies = 0;
   let placeholders = 0;
 
+  let verifiedActive = 0;
   let greekMarketOfficial = 0;
   let greekMarketRetailConfirmed = 0;
   let greekMarketUnknown = 0;
@@ -1075,7 +1125,9 @@ export function getProductCatalogStatistics(products: Product[]): CatalogStatist
     const isReleased = lifecycle === 'RELEASED';
     const isAnnounced = lifecycle === 'ANNOUNCED';
     const isRumored = lifecycle === 'RUMORED' || lifecycle === 'PROTOTYPE';
-    const isVerifiedActive = isReleased || isAnnounced;
+    const verification = productVerificationStatus(p);
+    const isVerifiedActive = verification.verifiedActive;
+    if (isVerifiedActive) verifiedActive++;
 
     if (isReleased) released++;
     else if (isAnnounced) announced++;
@@ -1089,12 +1141,7 @@ export function getProductCatalogStatistics(products: Product[]): CatalogStatist
     // Entry type breakdown (with fallback to entityLevel / audit map)
     const entryType: ProductEntryType =
       p.entryType ||
-      audit?.entryType ||
-      (p.entityLevel === 'PRODUCT_SERIES'
-        ? 'PRODUCT_SERIES'
-        : p.entityLevel === 'PRODUCT_FAMILY'
-        ? 'PRODUCT_FAMILY'
-        : 'INDIVIDUAL_MODEL');
+      productEntryTypeFromLevel(p.entityLevel) || audit?.entryType || 'INDIVIDUAL_MODEL';
 
     if (entryType === 'PRODUCT_SERIES') productSeries++;
     else if (entryType === 'PRODUCT_FAMILY') productFamilies++;
@@ -1103,7 +1150,7 @@ export function getProductCatalogStatistics(products: Product[]): CatalogStatist
 
     // Greek market availability breakdown
     const grStatus: MarketAvailabilityStatus =
-      p.greekMarketAvailability?.status || audit?.greekMarketAvailability?.status || 'UNKNOWN';
+      verification.greekMarket;
     if (grStatus === 'OFFICIAL') greekMarketOfficial++;
     else if (grStatus === 'RETAIL_CONFIRMED') greekMarketRetailConfirmed++;
     else if (grStatus === 'UNAVAILABLE') greekMarketUnavailable++;
@@ -1129,7 +1176,6 @@ export function getProductCatalogStatistics(products: Product[]): CatalogStatist
   }
 
   const total = ensureFiniteCount(safeProducts.length);
-  const verifiedActive = ensureFiniteCount(released + announced);
   const rumoredOrUnverified = ensureFiniteCount(Math.max(0, total - verifiedActive));
   const confirmedGreekMarketTotal = ensureFiniteCount(
     greekMarketOfficial + greekMarketRetailConfirmed

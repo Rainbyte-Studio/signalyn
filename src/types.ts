@@ -697,7 +697,10 @@ export type ProductEntityLevel = 'PRODUCT_FAMILY' | 'PRODUCT_SERIES' | 'PRODUCT_
 
 export type ProductLifecycleFilter =
   | 'ALL'
-  | 'VERIFIED_ACTIVE' // RELEASED + ANNOUNCED
+  | 'VERIFIED_ACTIVE' // Active with evidence for RELEASED or ANNOUNCED
+  | 'RELEASED'
+  | 'ANNOUNCED'
+  | 'RUMORED'
   | 'RUMORED_OR_UNVERIFIED'; // RUMORED + PROTOTYPE + UNKNOWN
 
 export interface Company {
@@ -716,6 +719,27 @@ export interface Company {
   provenance?: string;
 }
 
+export type ProductEvidenceClaim =
+  | 'EXISTENCE' | 'ANNOUNCEMENT' | 'COMMERCIAL_RELEASE' | 'DISCONTINUATION'
+  | 'MARKET_AVAILABILITY' | 'RETAIL_LISTING' | 'RETAIL_STOCK';
+
+export interface ProductVerification {
+  id: string;
+  productId: string;
+  claim: ProductEvidenceClaim;
+  evidenceType: 'MANUFACTURER' | 'RETAILER' | 'DOCUMENT';
+  source: string;
+  sourceUrl?: string;
+  sourceId?: string;
+  scope: 'GLOBAL' | 'GR';
+  decision: 'VERIFIED' | 'REJECTED';
+  verifiedAt: string;
+  reviewedBy: string;
+  provenance: string;
+  lifecycleTransition?: ProductLifecycleStatus;
+  claimAttested?: true;
+}
+
 export interface Product {
   id: string;
   companyId: string;
@@ -725,6 +749,10 @@ export interface Product {
   subcategory?: string; // e.g. "Flagship Smartphone", "Foldable", "Smartwatch"
   active: boolean;
   launchDate?: string;
+  parentProductId?: string;
+  verificationRecords?: ProductVerification[];
+  /** Firestore read provenance used for integrity checks. */
+  catalogDocumentId?: string;
   lifecycle?: ProductLifecycleStatus;
   entryType?: ProductEntryType;
   evidenceType?: string;
@@ -897,6 +925,8 @@ export interface EntityReview {
   createdAt: string;
   reviewedAt?: string;
   resolvedAt?: string;
+  resolvedBy?: string;
+  aliasAdded?: boolean;
   canonicalId?: string;
   canonicalName?: string;
   resolutionType?: 'EXISTING' | 'PROMOTED_NEW' | 'NON_STRATEGIC' | 'REJECTED';
