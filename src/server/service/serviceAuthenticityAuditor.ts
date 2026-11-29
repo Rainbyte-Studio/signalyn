@@ -1585,6 +1585,13 @@ export function buildSourceSyncSchemaAudit(
 /**
  * Builds a read-only preview of proposed advisory corrections and product match reconciliation (Objective H).
  */
+// Older audit payloads may carry a separately established official count.
+function readKnownOfficialCveCount(audit: AdvisoryAuthenticityAuditRecord | undefined): number | undefined {
+  if (!audit || !('knownOfficialCveCountOnPage' in audit)) return undefined;
+  const count = audit.knownOfficialCveCountOnPage;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+}
+
 export function buildProductionReconciliationPreview(
   advisories: ServiceAdvisory[],
   catalogProducts: RetailProduct[],
@@ -1628,7 +1635,7 @@ export function buildProductionReconciliationPreview(
       !/no published cve entries/i.test(`${adv.title} ${adv.summary || ''}`) &&
       adv.sourceUrl !== 'https://support.apple.com/100100'
     ) {
-      const knownCount = audit?.knownOfficialCveCountOnPage;
+      const knownCount = readKnownOfficialCveCount(audit);
       proposedChanges.push(
         `Re-sync detail page (${adv.sourceUrl}) to populate cveIds (${
           knownCount ? `${knownCount} official CVEs on Apple Support page` : 'extract published CVEs'
@@ -1654,7 +1661,7 @@ export function buildProductionReconciliationPreview(
         (adv.advisoryType === 'SECURITY_UPDATE' || adv.advisoryType === 'SECURITY_BULLETIN') &&
         (adv.cveIds || []).length === 0
       ) {
-        const knownCount = audit?.knownOfficialCveCountOnPage;
+        const knownCount = readKnownOfficialCveCount(audit);
         proposedChanges.push(
           `Fetch Huawei monthly bulletin detail page (${adv.sourceUrl}) to populate cveIds (${
             knownCount ? `${knownCount} official CVEs on Huawei page` : 'extract monthly CVEs'
@@ -1689,7 +1696,7 @@ export function buildProductionReconciliationPreview(
         currentTitle: adv.title,
         proposedTitle,
         currentCveCount: (adv.cveIds || []).length,
-        expectedOfficialCveCount: audit?.knownOfficialCveCountOnPage ?? null,
+        expectedOfficialCveCount: readKnownOfficialCveCount(audit) ?? null,
         currentAdvisoryType: adv.advisoryType,
         proposedAdvisoryType,
         proposedChanges,
@@ -1985,7 +1992,7 @@ export function evaluateS125QualityGate(params: {
       explanation: `All ${catalogProducts.length} canonical products classified deterministically: ${classAudit.restoredPrimarySkuCount} falsely excluded primary hardware SKUs restored (22 Apple Watch SKUs with Case/Band/Loop, 3 iPad Pro Standard Glass SKUs, 5 Huawei MatePad + Keyboard bundles) while ${classAudit.countsByCategory.ACCESSORY + classAudit.countsByCategory.AUDIO} standalone accessories and audio SKUs remain excluded.`,
       affectedCount: falselyExcludedPrimary.length + matchedAccessories.length,
       affectedIds: [
-        ...falselyExcludedPrimary.map(i => i.productId),
+        ...falselyExcludedPrimary.flatMap(i => i.productId ? [i.productId] : []),
         ...matchedAccessories.map(m => m.id),
       ],
     },

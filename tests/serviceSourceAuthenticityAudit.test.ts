@@ -16,6 +16,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { _setTestIdentityOverride, _resetTestOverrides } from '../src/server/firestoreAdmin';
 import {
   verifyOfficialDomainOwnership,
   validateAdvisoryVersionAuthenticity,
@@ -52,8 +53,10 @@ function createMockAdvisory(overrides: Partial<ServiceAdvisory>): ServiceAdvisor
     affectedProducts: ['iPhone 11 and later', 'iPad Pro 13-inch (M4)'],
     affectedProductsText: 'iPhone 11 and later, iPad Pro 13-inch (M4)',
     affectedVersions: ['27.2'],
+    fixedVersions: ['27.2'],
+    verificationStatus: 'OFFICIALLY_CONFIRMED',
+    ingestionTimestamp: '2026-03-24T12:00:00.000Z',
     summary: 'Official Apple security release for iOS 27.2 and iPadOS 27.2.',
-    persistenceStatus: 'FIRESTORE_AUTHORITATIVE',
     ...overrides,
   };
 }
@@ -294,7 +297,7 @@ async function runTests() {
       id: 'prod-matepad-11-5-s',
       name: 'Huawei MatePad 11.5S 8GB/256GB',
       brand: 'Huawei',
-      category: 'Tablets',
+      category: 'TABLETS',
     });
     const matepad115SMatch = evaluateProductAdvisoryMatch(huaweiQuarterlyAdv, matepad115S);
     assert.ok(matepad115SMatch);
@@ -386,7 +389,7 @@ async function runTests() {
     ];
     const products = [
       createMockProduct({ id: 'prod-iphone-16-pro', name: 'Apple iPhone 16 Pro 256GB' }),
-      createMockProduct({ id: 'prod-sony-xm5', name: 'Sony WH-1000XM5', brand: 'Sony', category: 'Audio' }),
+      createMockProduct({ id: 'prod-sony-xm5', name: 'Sony WH-1000XM5', brand: 'Sony', category: 'AUDIO' }),
     ];
 
     const batch = matchAdvisoriesToCatalog(advisories, products);
@@ -499,7 +502,8 @@ async function runTests() {
   console.log('=== All 10 S1.2.4 Source Authenticity & Product Applicability Audit Tests Passed! ===');
 }
 
-runTests().catch((err) => {
+_setTestIdentityOverride({ initialized: false, credentialMode: 'MISSING', projectId: 'fixture-project', databaseId: 'fixture-database' });
+runTests().finally(_resetTestOverrides).catch((err) => {
   console.error('S1.2.4 Test Suite Failed:', err);
   process.exit(1);
 });

@@ -1,3 +1,5 @@
+import { mock } from 'node:test';
+import { _setTestFirestoreDb, _resetTestOverrides } from '../src/server/firestoreAdmin';
 /**
  * SIGNALYN — P2.3.2.4 FINAL PRE-DEPLOYMENT SCHEDULER SAFETY GATE TEST SUITE
  *
@@ -167,21 +169,29 @@ async function run() {
 
   // 9. Collector scheduler lifecycle (`stopScheduler` / `initializeScheduler` / `getCollectorStatus`)
   await test('Collector Service: Reports EXTERNAL_CLOUD_SCHEDULER by default and supports stopScheduler()', async () => {
-    stopScheduler();
-    const initialStatus = await getCollectorStatus();
-    assert.equal(initialStatus.isSchedulerActive, false);
-    assert.equal(initialStatus.schedulingAuthority, 'EXTERNAL_CLOUD_SCHEDULER');
+    _setTestFirestoreDb({ collection: () => ({ doc: () => ({ get: async () => ({ exists: false }) }) }) });
+    mock.timers.enable({ apis: ['setInterval'] });
+    try {
+      stopScheduler();
+      const initialStatus = await getCollectorStatus();
+      assert.equal(initialStatus.isSchedulerActive, false);
+      assert.equal(initialStatus.schedulingAuthority, 'EXTERNAL_CLOUD_SCHEDULER');
 
-    initializeScheduler(120);
-    const activeStatus = await getCollectorStatus();
-    assert.equal(activeStatus.isSchedulerActive, true);
-    assert.equal(activeStatus.schedulingAuthority, 'IN_PROCESS_TIMER');
+      initializeScheduler(120);
+      const activeStatus = await getCollectorStatus();
+      assert.equal(activeStatus.isSchedulerActive, true);
+      assert.equal(activeStatus.schedulingAuthority, 'IN_PROCESS_TIMER');
 
-    // Immediately stop timer so no background interval remains
-    stopScheduler();
-    const stoppedStatus = await getCollectorStatus();
-    assert.equal(stoppedStatus.isSchedulerActive, false);
-    assert.equal(stoppedStatus.schedulingAuthority, 'EXTERNAL_CLOUD_SCHEDULER');
+      // Immediately stop timer so no background interval remains
+      stopScheduler();
+      const stoppedStatus = await getCollectorStatus();
+      assert.equal(stoppedStatus.isSchedulerActive, false);
+      assert.equal(stoppedStatus.schedulingAuthority, 'EXTERNAL_CLOUD_SCHEDULER');
+    } finally {
+      stopScheduler();
+      mock.timers.reset();
+      _resetTestOverrides();
+    }
   });
 
   // 10. Static verification of server.ts startup scheduler gating & manual admin route preservation
@@ -211,11 +221,11 @@ async function run() {
       'Manual admin collector trigger POST /api/collector/run must remain intact'
     );
     assert.ok(
-      serverSource.includes("'/api/pipeline/run',\n    requireAdminOrAuthorizedClient"),
+      /app\.post\(\s*'\/api\/pipeline\/run',\s*requireAdminOrAuthorizedClient\b/.test(serverSource),
       'Manual admin pipeline trigger POST /api/pipeline/run must remain intact'
     );
     assert.ok(
-      serverSource.includes("'/api/daily-brief/generate',\n    requireAdminOrAuthorizedClient"),
+      /app\.post\(\s*'\/api\/daily-brief\/generate',\s*requireAdminOrAuthorizedClient\b/.test(serverSource),
       'Manual admin Daily Brief trigger POST /api/daily-brief/generate must remain intact'
     );
     assert.ok(

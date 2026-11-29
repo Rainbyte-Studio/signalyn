@@ -1614,7 +1614,11 @@ export async function syncAllServiceSources(
  * Returns filtered list of Service Advisories
  */
 export async function getServiceAdvisories(
-  options: ServiceFilterOptions = {}
+  options: Omit<ServiceFilterOptions, 'manufacturer' | 'advisoryType' | 'severity'> & {
+    manufacturer?: string;
+    advisoryType?: string;
+    severity?: string;
+  } = {}
 ): Promise<ServiceAdvisory[]> {
   await initializeServiceIntelligence();
   await refreshAuthoritativeStateFromFirestore();

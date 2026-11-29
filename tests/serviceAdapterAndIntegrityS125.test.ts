@@ -252,11 +252,13 @@ async function runS125Tests() {
 
     assert.ok(monthlySched);
     assert.equal(monthlySched!.advisoryType, 'UPDATE_SCHEDULE');
-    assert.ok(!monthlySched!.affectedProductsText.includes('P-Reihe'));
+    assert.ok(monthlySched.affectedProductsText);
+    assert.ok(!monthlySched.affectedProductsText.includes('P-Reihe'));
 
     assert.ok(quarterlySched);
     assert.equal(quarterlySched!.advisoryType, 'UPDATE_SCHEDULE');
-    assert.ok(!quarterlySched!.affectedProductsText.includes('Mate-Reihe'));
+    assert.ok(quarterlySched.affectedProductsText);
+    assert.ok(!quarterlySched.affectedProductsText.includes('Mate-Reihe'));
     console.log('✓ Scenario 5 Passed: Huawei record classes separated & section headers filtered');
   }
 
@@ -293,7 +295,7 @@ async function runS125Tests() {
       parsedSamsung.advisories[1].cveIds,
       'Oct-2026 and Sep-2026 SMR bulletins must NEVER share a duplicated CVE slice',
     );
-    assert.ok(parsedSamsung.advisories[0].affectedProductsText.includes('Galaxy S25 Ultra'));
+    assert.ok(parsedSamsung.advisories[0].affectedProductsText?.includes('Galaxy S25 Ultra'));
     console.log('✓ Scenarios 6 & 7 Passed: Samsung SMR section-scoped parsing & cross-month CVE isolation');
   }
 

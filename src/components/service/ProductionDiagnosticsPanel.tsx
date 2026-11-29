@@ -46,7 +46,6 @@ import {
   AppleSelectiveReprocessReport,
 } from '../../types/serviceIntelligence';
 import { useApp } from '../../context/AppContext';
-import { auth } from '../../firebase';
 import { getAuthorizedApiHeaders } from '../../services/apiSessionClient';
 import { Button } from '../common/DesignSystem';
 import { CopyableIdentifier } from '../diagnostics/CopyableIdentifier';
@@ -100,7 +99,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
     setIsLoading(true);
     setError(null);
     try {
-      const headers = await getAuthorizedApiHeaders(auth);
+      const headers = await getAuthorizedApiHeaders(true);
       const url = `/api/service/diagnostic/persistence${runProbe ? '?runProbe=true' : ''}`;
       const res = await fetch(url, { headers });
 
@@ -126,7 +125,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
     setIsLoadingEvidenceReview(true);
     setInspectorError(null);
     try {
-      const headers = await getAuthorizedApiHeaders(auth);
+      const headers = await getAuthorizedApiHeaders(true);
       const res = await fetch(
         `/api/service/matches/evidence-review?reuseSnapshot=${reuseSnapshot ? 'true' : 'false'}`,
         { headers },
@@ -154,7 +153,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
     setProbeNotice(null);
     setError(null);
     try {
-      const headers = await getAuthorizedApiHeaders(auth);
+      const headers = await getAuthorizedApiHeaders(true);
       const res = await fetch('/api/service/diagnostic/probe', {
         method: 'POST',
         headers: {
@@ -196,7 +195,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
     setInspectorError(null);
     setProbeNotice(null);
     try {
-      const headers = await getAuthorizedApiHeaders(auth);
+      const headers = await getAuthorizedApiHeaders(true);
       const res = await fetch('/api/service/matches/recompute', {
         method: 'POST',
         headers: {
@@ -236,7 +235,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
     setProbeNotice(null);
     try {
       const snapshotHash = dryRunSummary?.dryRunSnapshotHash || evidenceReview?.dryRunSnapshotHash;
-      const headers = await getAuthorizedApiHeaders(auth);
+      const headers = await getAuthorizedApiHeaders(true);
       const res = await fetch('/api/service/matches/recompute', {
         method: 'POST',
         headers: {
@@ -291,7 +290,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
     setError(null);
     setProbeNotice(null);
     try {
-      const headers = await getAuthorizedApiHeaders(auth);
+      const headers = await getAuthorizedApiHeaders(true);
       const res = await fetch('/api/service/advisories/reprocess-apple', {
         method: 'POST',
         headers: {
@@ -330,7 +329,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
     setError(null);
     setProbeNotice(null);
     try {
-      const headers = await getAuthorizedApiHeaders(auth);
+      const headers = await getAuthorizedApiHeaders(true);
       const res = await fetch('/api/service/advisories/reprocess-apple', {
         method: 'POST',
         headers: {
@@ -1842,11 +1841,11 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
                     {evidenceReview.s125IntegrityAudit.qualityGate12Check.blockedCount} BLOCKED)
                   </span>
                   <span className="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 border border-slate-700">
-                    Duplicate Advisory Groups: {evidenceReview.s125IntegrityAudit.duplicateAdvisoriesAudit.duplicateGroupCount}
+                    Duplicate Advisory Groups: {evidenceReview.s125IntegrityAudit.duplicateAdvisoriesAudit?.duplicateGroupCount}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-300 mt-1">
-                  {evidenceReview.s125IntegrityAudit.candidateCountComparison.explanation}
+                  {evidenceReview.s125IntegrityAudit.candidateCountComparison?.explanation}
                 </p>
               </div>
               <div className="text-right text-[10px] text-slate-400">
@@ -1860,30 +1859,30 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
               <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800">
                 <span className="text-[10px] text-slate-400 block">S1.2.2 Candidates</span>
                 <span className="text-sm font-bold text-slate-200">
-                  {evidenceReview.s125IntegrityAudit.candidateCountComparison.s122Count}
+                  {evidenceReview.s125IntegrityAudit.candidateCountComparison?.s122Count}
                 </span>
                 <span className="text-[9px] text-slate-500 block">Pre-hardening baseline</span>
               </div>
               <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800">
                 <span className="text-[10px] text-slate-400 block">S1.2.3 / S1.2.4 Candidates</span>
                 <span className="text-sm font-bold text-slate-200">
-                  {evidenceReview.s125IntegrityAudit.candidateCountComparison.s123AndS124Count}
+                  {evidenceReview.s125IntegrityAudit.candidateCountComparison?.s123AndS124Count}
                 </span>
                 <span className="text-[9px] text-slate-500 block">-231 Apple delta</span>
               </div>
               <div className="p-2.5 rounded-lg bg-slate-950/90 border border-cyan-800/60">
                 <span className="text-[10px] text-cyan-300 block">S1.2.5 Current Candidates</span>
                 <span className="text-sm font-bold text-cyan-300">
-                  {evidenceReview.s125IntegrityAudit.candidateCountComparison.s125CurrentCount}
+                  {evidenceReview.s125IntegrityAudit.candidateCountComparison?.s125CurrentCount}
                 </span>
                 <span className="text-[9px] text-emerald-400 block">
-                  +{evidenceReview.s125IntegrityAudit.candidateCountComparison.restoredByClassificationAndParserFixes} restored hardware matches
+                  +{evidenceReview.s125IntegrityAudit.candidateCountComparison?.restoredByClassificationAndParserFixes} restored hardware matches
                 </span>
               </div>
               <div className="p-2.5 rounded-lg bg-slate-950/90 border border-emerald-800/60">
                 <span className="text-[10px] text-emerald-300 block">Restored Primary SKUs</span>
                 <span className="text-sm font-bold text-emerald-400">
-                  {evidenceReview.s125IntegrityAudit.productClassificationAudit.restoredPrimarySkuCount} SKUs
+                  {evidenceReview.s125IntegrityAudit.productClassificationAudit?.restoredPrimarySkuCount} SKUs
                 </span>
                 <span className="text-[9px] text-slate-400 block">
                   22 Watch • 3 iPad Glass • 5 MatePad+KB
@@ -1892,7 +1891,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
               <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800">
                 <span className="text-[10px] text-slate-400 block">Schedule Matches in VERIFIED</span>
                 <span className="text-sm font-bold text-emerald-400">
-                  {evidenceReview.s125IntegrityAudit.reconciliationPreview.candidateMatchesSummary.scheduleMatchesInVerifiedCount}
+                  {evidenceReview.s125IntegrityAudit.reconciliationPreview.candidateMatchesSummary?.scheduleMatchesInVerifiedCount}
                 </span>
                 <span className="text-[9px] text-slate-400 block">Huawei schedules capped at LIKELY</span>
               </div>
@@ -1912,7 +1911,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
                   Source Adapter Health & CVE Extraction Coverage by Provider
                 </div>
                 <div className="space-y-1.5 text-[10px]">
-                  {evidenceReview.s125IntegrityAudit.providerAdapterHealth.map((prov) => (
+                  {evidenceReview.s125IntegrityAudit.providerAdapterHealth?.map((prov) => (
                     <div key={prov.sourceId} className="p-2 rounded bg-slate-900 border border-slate-800/80 space-y-1">
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-slate-100">
@@ -1985,13 +1984,13 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
               <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] uppercase font-bold text-emerald-300">
-                    Product Classification Corrections ({evidenceReview.s125IntegrityAudit.productClassificationAudit.restoredPrimarySkuCount} Restored SKUs)
+                    Product Classification Corrections ({evidenceReview.s125IntegrityAudit.productClassificationAudit?.restoredPrimarySkuCount} Restored SKUs)
                   </span>
                   <span className="text-[10px] text-slate-400">
-                    SMARTPHONE: {evidenceReview.s125IntegrityAudit.productClassificationAudit.countsByCategory.SMARTPHONE} •
-                    TABLET: {evidenceReview.s125IntegrityAudit.productClassificationAudit.countsByCategory.TABLET} •
-                    WEARABLE: {evidenceReview.s125IntegrityAudit.productClassificationAudit.countsByCategory.WEARABLE} •
-                    EXCLUDED: {evidenceReview.s125IntegrityAudit.productClassificationAudit.countsByCategory.ACCESSORY + evidenceReview.s125IntegrityAudit.productClassificationAudit.countsByCategory.AUDIO}
+                    SMARTPHONE: {evidenceReview.s125IntegrityAudit.productClassificationAudit?.countsByCategory.SMARTPHONE} •
+                    TABLET: {evidenceReview.s125IntegrityAudit.productClassificationAudit?.countsByCategory.TABLET} •
+                    WEARABLE: {evidenceReview.s125IntegrityAudit.productClassificationAudit?.countsByCategory.WEARABLE} •
+                    EXCLUDED: {(evidenceReview.s125IntegrityAudit.productClassificationAudit?.countsByCategory.ACCESSORY ?? 0) + (evidenceReview.s125IntegrityAudit.productClassificationAudit?.countsByCategory.AUDIO ?? 0)}
                   </span>
                 </div>
                 <div className="max-h-48 overflow-y-auto rounded border border-slate-800 bg-slate-900/60">
@@ -2005,7 +2004,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60">
-                      {evidenceReview.s125IntegrityAudit.productClassificationAudit.restoredPrimarySkus.map((sku) => (
+                      {evidenceReview.s125IntegrityAudit.productClassificationAudit?.restoredPrimarySkus.map((sku) => (
                         <tr key={sku.productId} className="hover:bg-slate-900/80">
                           <td className="p-1.5 text-cyan-300">{sku.brand}</td>
                           <td className="p-1.5 text-slate-100">{sku.productName}</td>
@@ -2041,7 +2040,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
                           <td className="p-1.5 text-amber-300">
                             {corr.currentCveCount} / {corr.expectedOfficialCveCount ?? 'Detail'}
                           </td>
-                          <td className="p-1.5 text-slate-300">{corr.proposedChanges.join(' ')}</td>
+                          <td className="p-1.5 text-slate-300">{corr.proposedChanges?.join(' ')}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -2880,7 +2879,7 @@ export const ProductionDiagnosticsPanel: React.FC<ProductionDiagnosticsPanelProp
                               <div>
                                 Rationale:{' '}
                                 <span className="text-slate-200">
-                                  {m.authenticityRationale || m.classificationRationale}
+                                  {('authenticityRationale' in m && typeof m.authenticityRationale === 'string' && m.authenticityRationale) || m.classificationRationale}
                                 </span>
                               </div>
                               {m.missingEvidence && m.missingEvidence.length > 0 ? (

@@ -1,11 +1,12 @@
 import type { HistoricalQueryResult } from '../types';
 import {
-  ActionableRecommendationItem,
-  BriefEvidenceClassification,
+  ActionableRecommendation,
   CriticalIntelligenceAlert,
   DailyBriefContent,
-  DailyBriefDevelopment,
+  DailyBriefSectionContent,
 } from '../types/dailyBrief';
+
+type BriefEvidenceClassification = NonNullable<DailyBriefSectionContent['evidenceClassification']>;
 
 export function getLatestDailyBriefHistoricalActivity(result: HistoricalQueryResult) {
   return result.metrics.dailyTimeSeries.filter((day) => day.articlesCount > 0).at(-1) ?? null;
@@ -168,7 +169,7 @@ export function buildConsolidatedPriorityDevelopments(
 
   const byKey = new Map<string, ConsolidatedPriorityDevelopment>();
   const alerts: CriticalIntelligenceAlert[] = content.criticalAlerts || [];
-  const devs: DailyBriefDevelopment[] = content.headlineDevelopments || [];
+  const devs: DailyBriefSectionContent[] = content.headlineDevelopments || [];
 
   // Map critical alerts by storyId and normalized headline
   const alertByStoryId = new Map<string, CriticalIntelligenceAlert>();
@@ -311,7 +312,7 @@ export function buildConsolidatedPriorityDevelopments(
   });
 }
 
-function formatOwnerTeam(team?: ActionableRecommendationItem['targetTeam']): string {
+function formatOwnerTeam(team?: ActionableRecommendation['targetTeam']): string {
   if (team === 'RETAIL_CHANNEL') return 'Retail & Channel';
   if (team === 'MARKETING_PR') return 'Marketing & PR';
   if (team === 'PRODUCT_STRATEGY') return 'Product Strategy';
