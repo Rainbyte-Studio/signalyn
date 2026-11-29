@@ -160,6 +160,7 @@ export async function ingestDiscoveredProducts(
     const catalogList = Array.from(memProducts.values());
     const match = matchOfferToCatalog(
       {
+        ...record,
         title: record.title,
         brand: record.brand,
         ean: record.ean,
@@ -172,6 +173,8 @@ export async function ingestDiscoveredProducts(
 
     let canonicalProductId: string | undefined;
 
+    const observedAttributes = { ram: record.ram, regionalEdition: record.regionalEdition,
+      hardwareRevision: record.hardwareRevision, bundle: record.bundle, condition: record.condition };
     if (match.confidence === 'EXACT' || match.confidence === 'HIGH_CONFIDENCE') {
       canonicalProductId = match.productId;
     } else if (match.confidence === 'NEEDS_REVIEW') {
@@ -207,13 +210,19 @@ export async function ingestDiscoveredProducts(
           newProdId = `${newProdId}-${cleanSku}`;
         }
       }
-      canonicalProductId = newProdId;
+      pendingReviews.push({
+        id: 'rev-' + offerId, offerId, retailerId, sourceTitle: record.title, sourceBrand: record.brand,
+        sourceUrl: record.sourceUrl, sourcePriceCents: record.priceCents, candidateProductId: newProdId,
+        candidateProductName: record.title, confidenceScore: 0, suggestedConfidence: 'UNMATCHED',
+        matchReasons: match.reasons, status: 'PENDING', createdAt: timestamp,
+      });
 
       if (!memProducts.has(newProdId)) {
         const normBrand = normalizeBrand(record.brand);
         const taxonomy = classifyProductTaxonomy(record.title, category);
 
         const newProduct: RetailProduct = {
+          ...observedAttributes,
           id: newProdId,
           name: record.title,
           brand: normBrand.displayName,
@@ -245,6 +254,9 @@ export async function ingestDiscoveredProducts(
       url: record.sourceUrl,
       retailerSku: record.retailerSku,
       sellerId,
+      ...observedAttributes,
+      category, model: record.model, ean: record.ean, mpn: record.mpn, storage: record.storage, color: record.color,
+      vatTreatment: record.vatTreatment, offerScope: record.marketplace ? 'MARKETPLACE' : record.offerScope,
       currentPriceCents: record.priceCents,
       referencePriceCents: record.referencePriceCents,
       currency: 'EUR',
@@ -329,16 +341,18 @@ export async function ingestDiscoveredProducts(
     const products = new Map(pendingProducts.map(product => [product.id, product]));
     const reviews = new Map(pendingReviews.map(review => [review.offerId, review]));
     for (const [index, offer] of pendingOffers.entries()) {
+      const review = reviews.get(offer.id);
+      const candidate = offer.canonicalProductId ?? review?.candidateProductId;
       const saved = await persistRetailObservation(offer, pendingHistory[index], {
-        product: offer.canonicalProductId ? products.get(offer.canonicalProductId) : undefined,
-        review: reviews.get(offer.id),
+        product: candidate ? products.get(candidate) : undefined,
+        review,
       }, db);
       if (!saved) continue;
       offersUpdated++;
       if (saved.priceChanged) pricesChanged++;
       if (saved.createdReview) reviewsCreated++;
-      if (saved.createdProduct && saved.offer.canonicalProductId) {
-        const product = products.get(saved.offer.canonicalProductId);
+      if (saved.createdProduct && candidate) {
+        const product = products.get(candidate);
         if (product) getMemCatalog().set(product.id, product);
         productsCreated++;
       }

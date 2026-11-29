@@ -39,14 +39,14 @@ import {
   discoverPlaisioCategoryProducts,
   PlaisioDiscoveryOptions,
 } from './plaisioAdapter';
-import { matchOfferToCatalog } from './productMatcher';
+import { inspectRetailVariant, matchOfferToCatalog, normalizeGtin } from './productMatcher';
 import { getServerDb, cleanServerData } from '../serverFirestoreAdapter';
 import { getAthensCurrentDateString } from '../reportingWindow';
 import { getMergedCanonicalProducts, normalizeEntityKey } from '../../services/canonicalEntities';
 import { productVerificationStatus } from '../../services/productAuditRegistry';
 import { normalizeBrand } from './brandNormalizer';
 import type { Product } from '../../types';
-import { isComparableRetailOffer } from '../../utils/dataIntegrityContracts';
+import { hasComparableRetailScope, isComparableRetailOffer } from '../../utils/dataIntegrityContracts';
 import { getRetailSourceConfigs } from './retailSourceService';
 
 // In-memory fallback cache to guarantee responsive data serving and testability
@@ -544,19 +544,15 @@ export async function executeRetailCollection(
     runRecord.status = 'FAILED';
   }
 
-  memRuns.set(runRecord.id, runRecord);
-  persistRetailCatalogState();
-
-  // Sync to Firestore if available
-  try {
-    const db = getServerDb();
-    await db.collection('retailCollectionRuns').doc(runRecord.id).set(cleanServerData(runRecord));
-    for (const src of memSources.values()) {
-      await db.collection('retailSources').doc(src.id).set(cleanServerData(src), { merge: true });
-    }
-  } catch (err) {
-    console.warn('[RetailPipeline] Firestore run sync skipped:', err instanceof Error ? err.message : String(err));
+  const db = getServerDb();
+  const batch = db.batch();
+  batch.set(db.collection('retailCollectionRuns').doc(runRecord.id), cleanServerData(runRecord));
+  for (const result of Object.keys(runRecord.retailers)) {
+    const source = memSources.get(result);
+    if (source) batch.set(db.collection('retailSources').doc(result), cleanServerData(source), { merge: true });
   }
+  await batch.commit();
+  memRuns.set(runRecord.id, runRecord);
 
   return runRecord;
 }
@@ -722,7 +718,7 @@ export async function getRetailDashboardStats(): Promise<RetailDashboardStats> {
       const lDelta = item.livePriceDelta24hCents ?? null;
       if (lDelta !== null && lDelta > 0) liveInc++;
       else if (lDelta !== null && lDelta < 0) liveDec++;
-      else liveUnc++;
+      else if (lDelta === 0) liveUnc++;
     }
     if (hasPilotOffer) seededPilotProductsCount++;
     if (hasPilotOffer && !hasLiveOffer) pilotOnlyProductsCount++;
@@ -733,15 +729,13 @@ export async function getRetailDashboardStats(): Promise<RetailDashboardStats> {
       if (pDelta > 0) pilotInc++;
       else if (pDelta < 0) pilotDec++;
       else pilotUnc++;
-    } else {
-      pilotUnc++;
     }
   }
 
   const livePriceChanges24h = {
     increases: liveInc,
     decreases: liveDec,
-    unchanged: liveVerifiedOffersCount > 0 ? Math.max(0, liveVerifiedOffersCount - liveInc - liveDec) : 0,
+    unchanged: liveUnc,
   };
 
   const pendingReviews = Array.from(memReviews.values()).filter((r) => r.status === 'PENDING').length;
@@ -894,7 +888,8 @@ function buildTrackedProducts(allOffers: RetailOffer[], allHistory: RetailPriceH
     // 6. Strictly Separated Price Movements: Live Verified vs. Seeded Pilot Baseline
     const prodHist = allHistory.filter((h) => h.canonicalProductId === product.id && h.priceCents > 0);
     const liveHist = prodHist.filter(
-      (h) => h.isLiveVerified === true && h.priceSourceType === 'LIVE_SCRAPED' && h.observationStatus === 'LIVE_VERIFIED'
+      (h) => h.isLiveVerified === true && h.priceSourceType === 'LIVE_SCRAPED' && h.observationStatus === 'LIVE_VERIFIED' &&
+        h.comparisonScope === 'FIRST_PARTY_NEW_STANDALONE_VAT_INCLUDED' && h.currency === 'EUR' && h.isAvailable
     );
     const pilotHist = prodHist.filter(
       (h) => h.isLiveVerified === false && h.priceSourceType === 'SEEDED_PILOT'
@@ -921,9 +916,10 @@ function buildTrackedProducts(allOffers: RetailOffer[], allHistory: RetailPriceH
     let liveDelta30: number | null = null;
     let livePriceMovementObservedAt: string | null = null;
 
+    const comparableOfferIds = new Set(liveOffers.map(offer => offer.id));
     const liveByOffer = new Map<string, RetailPriceHistoryEntry[]>();
     for (const h of liveHist) {
-      if (!h.offerId || !prodOffers.some(offer => offer.id === h.offerId)) continue;
+      if (!h.offerId || !comparableOfferIds.has(h.offerId)) continue;
       const key = h.offerId;
       const arr = liveByOffer.get(key) || [];
       arr.push(h);
@@ -1155,6 +1151,13 @@ export async function getRetailProductHistory(productId: string): Promise<Retail
 /**
  * Returns match reviews queue
  */
+export async function getRetailOfferHistory(offerId: string, db = getServerDb()) {
+  if (!isRetailDocumentId(offerId)) throw new RetailMatchReviewError(400, 'Invalid offer ID.');
+  const snapshot = await db.collection('retailPriceHistory').where('offerId', '==', offerId).limit(101).get();
+  const entries = snapshot.docs.slice(0, 100).map(doc => doc.data() as RetailPriceHistoryEntry);
+  return { history: entries.sort((a, b) => b.dateAthens.localeCompare(a.dateAthens)), partial: snapshot.size > 100 };
+}
+
 export async function getRetailMatchReviews(): Promise<RetailMatchReview[]> {
   await initializeRetailCatalog();
   return Array.from(memReviews.values())
@@ -1189,7 +1192,7 @@ export async function persistRetailObservation(
     const productDoc = productRef ? await tx.get(productRef) : undefined;
     const reviewDoc = reviewRef ? await tx.get(reviewRef) : undefined;
     const related = discovery && offerDoc.exists ? await tx.get(db.collection('retailMatchReviews')
-      .where('offerId', '==', offer.id)) : undefined;
+      .where('offerId', '==', offer.id).limit(26)) : undefined;
     const current = offerDoc.data() as RetailOffer | undefined;
     const previous = historyDoc.data() as RetailPriceHistoryEntry | undefined;
     if (!current && !discovery) return null;
@@ -1202,18 +1205,28 @@ export async function persistRetailObservation(
     }
     if ((current && current.lastObservedAt >= history.recordedAt) ||
         (previous && previous.recordedAt >= history.recordedAt)) return null;
+    if ((related?.size ?? 0) > 25) throw new Error('Too many legacy review records to verify offer identity.');
+    if (discovery && current?.canonicalProductId && !current.matchReviewId &&
+        current.canonicalProductId !== offer.canonicalProductId && !discovery.review) {
+      return null; // A crawler cannot silently reassign an existing identity.
+    }
     const preserveMatch = !!current && (!discovery || !!current.matchReviewId ||
       related?.docs.some(row => row.get('status') !== 'PENDING') || (reviewDoc?.exists && reviewDoc.get('status') !== 'PENDING'));
     const identity = preserveMatch ? current : offer;
+    if (previous && (previous.canonicalProductId ?? null) !== (identity.canonicalProductId ?? null)) {
+      return null; // Do not relabel an earlier daily snapshot after reassignment.
+    }
     const next = cleanServerData({ ...(current ?? {}), ...(discovery ? offer : {}),
       canonicalProductId: identity.canonicalProductId, matchConfidence: identity.matchConfidence,
+      vatTreatment: discovery ? offer.vatTreatment : undefined, offerScope: discovery ? offer.offerScope : undefined,
       matchReviewId: identity.matchReviewId, currentPriceCents: history.priceCents,
       referencePriceCents: history.referencePriceCents ?? null, isAvailable: history.isAvailable,
       stockStatus: history.stockStatus, priceSourceType: history.priceSourceType,
       observationStatus: history.observationStatus, isLiveVerified: true, collectionRunId: history.collectionRunId,
       sourceVerifiedAt: history.recordedAt, lastSuccessfulFetchAt: history.recordedAt, lastObservedAt: history.recordedAt,
     }) as RetailOffer;
-    const observation = cleanServerData({ ...history, canonicalProductId: next.canonicalProductId }) as RetailPriceHistoryEntry;
+    const observation = cleanServerData({ ...history, canonicalProductId: next.canonicalProductId,
+      comparisonScope: hasComparableRetailScope(next) ? 'FIRST_PARTY_NEW_STANDALONE_VAT_INCLUDED' : undefined }) as RetailPriceHistoryEntry;
     if (productDoc?.exists && discovery?.product && !preserveMatch &&
         (productDoc.get('name') !== discovery.product.name || productDoc.get('brand') !== discovery.product.brand)) {
       throw new Error('Retail variant ID collides with a different product.');
@@ -1266,9 +1279,9 @@ export async function resolveMatchReview(
     }
     const offerRef = db.collection('retailOffers').doc(review.offerId);
     const offer = (await tx.get(offerRef)).data() as RetailOffer | undefined;
-    const related = await tx.get(db.collection('retailMatchReviews').where('offerId', '==', review.offerId));
+    const related = await tx.get(db.collection('retailMatchReviews').where('offerId', '==', review.offerId).limit(26));
     if (!offer || offer.retailerId !== review.retailerId || offer.matchReviewId ||
-        related.docs.some(row => row.id !== reviewId && row.get('status') !== 'PENDING')) {
+        related.size > 25 || related.docs.some(row => row.id !== reviewId && row.get('status') !== 'PENDING')) {
       throw new RetailMatchReviewError(409, 'The offer is missing, changed, or already reviewed.');
     }
     if (action === 'APPROVED' && variantId !== review.candidateProductId) {
@@ -1279,26 +1292,33 @@ export async function resolveMatchReview(
       if (!variant.exists || variant.get('id') !== variantId) {
         throw new RetailMatchReviewError(404, 'Retail variant not found.');
       }
-      const brand = normalizeBrand(offer.brand).id;
-      if (brand !== 'unknown' && brand !== normalizeBrand(variant.get('brand')).id) {
-        throw new RetailMatchReviewError(409, 'The offer and retail variant have different manufacturers.');
+      const target = variant.data() as RetailProduct;
+      const { conflicts } = inspectRetailVariant(offer, target);
+      const match = matchOfferToCatalog(offer, [target]);
+      if (conflicts.length || match.conflictDetected || match.confidence === 'UNMATCHED') {
+        throw new RetailMatchReviewError(409, 'The offer and retail variant have conflicting identity evidence.');
       }
     }
     const resolvedAt = snapshot.readTime.toDate().toISOString();
-    const decision = { ...review, status: action, resolvedAt, resolvedBy,
+    const previousVariantId = offer.canonicalProductId ?? null;
+    const identityChanged = previousVariantId !== variantId;
+    const decision = { ...review, status: action, resolvedAt, resolvedBy, previousVariantId,
       ...(variantId === null ? {} : { candidateProductId: variantId }) };
     tx.set(reviewRef, cleanServerData(decision));
     tx.update(offerRef, { canonicalProductId: variantId ?? FieldValue.delete(), matchReviewId: reviewId,
-      matchConfidence: variantId === null ? 'UNMATCHED' : 'HIGH_CONFIDENCE' });
+      matchConfidence: variantId === null ? 'UNMATCHED' : 'HIGH_CONFIDENCE',
+      ...(identityChanged ? { currentPriceCents: null, referencePriceCents: null, isLiveVerified: false,
+        sourceVerifiedAt: FieldValue.delete(), lastSuccessfulFetchAt: FieldValue.delete(),
+        lastVerifiedAt: FieldValue.delete() } : {}) });
     return decision;
   }, { maxAttempts: 5 });
 }
 
 /** Stores an explicit retail-to-strategic association without writing strategic catalog records. */
 export async function linkRetailVariantToStrategicProduct(
-  variantId: string, strategicProductId: string, actor: string, db = getServerDb()
+  variantId: string, strategicProductId: string, actor: string, evidence: string, db = getServerDb()
 ) {
-  if (!isRetailDocumentId(variantId) || !isRetailDocumentId(strategicProductId) || !actor) {
+  if (!isRetailDocumentId(variantId) || !isRetailDocumentId(strategicProductId) || !actor || typeof evidence !== 'string' || !evidence.trim() || evidence.length > 1000) {
     throw new RetailMatchReviewError(400, 'Invalid retail variant or strategic product identity.');
   }
   const variantRef = db.collection('retailProducts').doc(variantId);
@@ -1311,14 +1331,15 @@ export async function linkRetailVariantToStrategicProduct(
     const modelKey = (label: string) => normalizeEntityKey(label).replace(new RegExp('^' + normalizeEntityKey(brand)), '');
     const model = modelKey(variant.get('modelFamily') || '');
     const matchesModel = strategic && modelKey(strategic.name) === model;
-    if (!strategic || !model || !matchesModel || strategic.entityLevel !== 'PRODUCT_MODEL' || !productVerificationStatus(strategic).verifiedActive ||
+    const identifier = normalizeGtin(variant.get('ean')) ?? variant.get('mpn')?.trim();
+    if (!identifier || !strategic || !model || !matchesModel || strategic.entityLevel !== 'PRODUCT_MODEL' || !productVerificationStatus(strategic).verifiedActive ||
         brand === 'unknown' || normalizeBrand(strategic.companyId.replace(/^comp-/, '')).id !== brand) {
       throw new RetailMatchReviewError(409, 'The strategic target must be a verified model from the same manufacturer.');
     }
     const existing = variant.get('strategicLink') as RetailProduct['strategicLink'];
-    if (existing?.productId === strategicProductId) return existing;
+    if (existing?.productId === strategicProductId && existing.evidence === evidence.trim()) return existing;
     if (existing) throw new RetailMatchReviewError(409, 'This variant already has a strategic association.');
-    const link = { productId: strategicProductId, reviewedBy: actor, reviewedAt: variant.readTime.toDate().toISOString() };
+    const link = { productId: strategicProductId, evidence: evidence.trim(), retailIdentifier: identifier, reviewedBy: actor, reviewedAt: variant.readTime.toDate().toISOString() };
     tx.update(variantRef, { strategicLink: link });
     return link;
   }, { maxAttempts: 5 });

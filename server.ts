@@ -136,6 +136,7 @@ import {
   getRetailDashboardStats,
   getRetailTrackedProducts,
   getRetailProductHistory,
+  getRetailOfferHistory,
   getRetailMatchReviews,
   resolveMatchReview,
   RetailMatchReviewError,
@@ -1695,6 +1696,14 @@ async function startServer() {
     }
   });
 
+  app.get('/api/retail/offer-history/:offerId', async (req, res) => {
+    try {
+      res.json(await getRetailOfferHistory(req.params.offerId));
+    } catch (err) {
+      res.status(err instanceof RetailMatchReviewError ? err.status : 500).json({ error: 'Offer history could not be loaded.' });
+    }
+  });
+
   app.get('/api/retail/history/:productId', async (req, res) => {
     try {
       const history = await getRetailProductHistory(req.params.productId);
@@ -1727,9 +1736,10 @@ async function startServer() {
 
   app.post('/api/retail/reviews/:id/resolve', requireStrictAdminUser, async (req, res) => {
     try {
-      const { action, targetProductId } = req.body || {};
+      const { action, resolution, targetProductId } = req.body || {};
+      if (action !== undefined && resolution !== undefined && action !== resolution) return res.status(400).json({ error: 'Conflicting review actions.' });
       const actor = (req as Request & { user: { uid: string } }).user.uid;
-      const resolved = await withLegacyRetailWriter(() => resolveMatchReview(req.params.id, action, targetProductId, actor));
+      const resolved = await withLegacyRetailWriter(() => resolveMatchReview(req.params.id, action ?? resolution, targetProductId, actor));
       if (!resolved) {
         res.status(404).json({ error: 'Review not found' });
         return;
@@ -1744,7 +1754,7 @@ async function startServer() {
   app.post('/api/retail/variants/:id/strategic-link', requireStrictAdminUser, async (req, res) => {
     try {
       const actor = (req as Request & { user: { uid: string } }).user.uid;
-      const link = await linkRetailVariantToStrategicProduct(req.params.id, req.body?.strategicProductId, actor);
+      const link = await linkRetailVariantToStrategicProduct(req.params.id, req.body?.strategicProductId, actor, req.body?.evidence);
       res.json({ success: true, link });
     } catch (error) {
       res.status(error instanceof RetailMatchReviewError ? error.status : 500).json({
@@ -1873,12 +1883,13 @@ async function startServer() {
   // Consolidate Duplicate Canonical Products (Phase P1.7, Protected, Admin-only)
   app.post('/api/retail/products/consolidate', requireStrictAdminUser, async (req, res) => {
     try {
-      const { isDryRun, approvedCandidateIds } = req.body || {};
-      if (isDryRun !== true && (!Array.isArray(approvedCandidateIds) || !approvedCandidateIds.length)) {
-        return res.status(400).json({ error: 'Explicit duplicate candidate IDs are required to consolidate.' });
+      const { isDryRun, approvedCandidateIds, approvedTargetId } = req.body || {};
+      if (isDryRun !== true && (!Array.isArray(approvedCandidateIds) || approvedCandidateIds.length !== 1 || typeof approvedTargetId !== 'string')) {
+        return res.status(400).json({ error: 'Explicit duplicate and survivor IDs are required to consolidate.' });
       }
       const result = await withLegacyRetailWriter(() => executeProductDeduplication({
         isDryRun: Boolean(isDryRun),
+        approvedTargetId,
         approvedCandidateIds: Array.isArray(approvedCandidateIds) ? approvedCandidateIds : undefined,
       }));
       res.json({ success: true, result });

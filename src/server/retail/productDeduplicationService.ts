@@ -311,7 +311,9 @@ export function auditProductDuplicates(
       const targetOffers = offersByProduct.get(targetProd.id) || [];
       const dupOffers = offersByProduct.get(dupProd.id) || [];
 
-      if (norm1 === norm2) {
+      const typedFields = ['storage', 'ram', 'color', 'connectivity', 'regionalEdition', 'hardwareRevision', 'bundle', 'condition'] as const;
+      const confirmed = typedFields.every(field => p1[field] && p1[field] === p2[field]);
+      if (norm1 === norm2 && gtin1 && gtin1 === gtin2 && confirmed) {
         // Exact 100% normalized title match!
         candidates.push({
           targetProductId: targetProd.id,
@@ -376,7 +378,7 @@ export function auditProductDuplicates(
  * Strictly preserves all linked offers and price history by repointing foreign keys.
  */
 export async function executeProductDeduplication(
-  options: { dryRun?: boolean; isDryRun?: boolean; approvedCandidateIds?: string[] } = {}
+  options: { dryRun?: boolean; isDryRun?: boolean; approvedCandidateIds?: string[]; approvedTargetId?: string } = {}
 ): Promise<ConsolidationResult> {
   const isDryRun = options.isDryRun ?? options.dryRun ?? false;
   const memProducts = getMemCatalog();
@@ -407,6 +409,9 @@ export async function executeProductDeduplication(
     details: [],
   };
 
+  if (!isDryRun && (exactCandidates.length !== 1 || exactCandidates[0].targetProductId !== options.approvedTargetId)) {
+    throw new Error('The approved duplicate and survivor pair changed. Refresh the audit before proceeding.');
+  }
   if (exactCandidates.length === 0) {
     return result;
   }
@@ -459,7 +464,7 @@ export async function executeProductDeduplication(
   if (!isDryRun) {
     const db = getServerDb();
     const deleted = new Set(duplicateProductIdsToDelete);
-    if (deleted.size !== duplicateProductIdsToDelete.length || result.details.some(pair => deleted.has(pair.targetId))) {
+    if (result.details.length !== 1 || deleted.size !== duplicateProductIdsToDelete.length || result.details.some(pair => deleted.has(pair.targetId))) {
       throw new Error('Overlapping retail duplicate candidates require an explicit single survivor.');
     }
     const offerUpdates = new Map(pendingOfferUpdates.map(offer => [offer.id, offer]));
@@ -468,12 +473,12 @@ export async function executeProductDeduplication(
       for (const pair of result.details) {
         const [target, duplicate] = await tx.getAll(db.collection('retailProducts').doc(pair.targetId),
           db.collection('retailProducts').doc(pair.duplicateId));
-        const offers = await tx.get(db.collection('retailOffers').where('canonicalProductId', '==', pair.duplicateId));
+        const offers = await tx.get(db.collection('retailOffers').where('canonicalProductId', '==', pair.duplicateId).limit(101));
         const history = await tx.get(db.collection('retailPriceHistory').where('canonicalProductId', '==', pair.duplicateId));
         const serviceReferences = await tx.get(db.collection('serviceProductMatches').where('canonicalProductId', '==', pair.duplicateId).limit(1));
         if (!isDeepStrictEqual(target.data(), memProducts.get(pair.targetId)) ||
             !isDeepStrictEqual(duplicate.data(), memProducts.get(pair.duplicateId)) || duplicate.get('strategicLink') || !serviceReferences.empty ||
-            offers.size !== pair.offersRepointed || history.size !== pair.historyRepointed ||
+            offers.size > 100 || offers.size !== pair.offersRepointed || !history.empty ||
             offers.docs.some(doc => doc.get('matchReviewId') || offerUpdates.get(doc.id)?.canonicalProductId !== pair.targetId) ||
             history.docs.some(doc => historyUpdates.get(doc.id)?.canonicalProductId !== pair.targetId)) {
           throw new Error('Retail duplicate or its linked records changed; refresh the audit before consolidation.');

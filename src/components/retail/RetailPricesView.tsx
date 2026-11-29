@@ -1390,6 +1390,7 @@ export const RetailPricesView: React.FC = () => {
                                   }`}
                                 >
                                   {observationLabel}
+                                  {offer.sellerId && <span className="ml-1 break-all">Seller {offer.sellerId}</span>}
                                 </span>
                                 <a
                                   href={offer.url}
@@ -1657,6 +1658,7 @@ export const RetailPricesView: React.FC = () => {
                             </span>
                             <div className="text-sm font-bold text-white flex items-center gap-2 flex-wrap">
                               <span>{rev.sourceTitle}</span>
+                              <a className="text-xs underline" href={`/api/retail/offer-history/${encodeURIComponent(rev.offerId)}`}>Offer history</a>
                               {rev.sourceUrl && (
                                 <a
                                   href={rev.sourceUrl}

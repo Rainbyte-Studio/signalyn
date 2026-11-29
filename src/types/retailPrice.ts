@@ -193,7 +193,16 @@ export interface RetailSource {
   lastDiagnostic?: RetailSourceDiagnosticResult;
 }
 
-export interface RetailProduct {
+/** Explicit source attributes. Omission means unknown. */
+export interface RetailVariantAttributes {
+  ram?: string;
+  regionalEdition?: string;
+  hardwareRevision?: string;
+  bundle?: string;
+  condition?: string;
+}
+
+export interface RetailProduct extends RetailVariantAttributes {
   id: string; // e.g. "prod-huawei-pura-70-pro-512"
   name: string; // e.g. "HUAWEI Pura 70 Pro 512GB"
   brand: string; // e.g. "HUAWEI", "Apple", "Samsung", "Xiaomi", "Honor", "Garmin", "Sony", "Bose", "Lenovo", "Nothing"
@@ -206,20 +215,29 @@ export interface RetailProduct {
   ean?: string;
   mpn?: string;
   /** Administrator-reviewed bridge to a strategic Product ID. */
-  strategicLink?: { productId: string; reviewedBy: string; reviewedAt: string };
+  strategicLink?: { productId: string; reviewedBy: string; reviewedAt: string; evidence?: string; retailIdentifier?: string };
   isPilot: boolean;
   notes?: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface RetailOffer {
+export interface RetailOffer extends RetailVariantAttributes {
   id: string; // `${retailerId}__${sku}`
   retailerId: RetailSourceId;
   retailerName: string;
   /** Retail variant identity. */
   canonicalProductId?: string;
   matchReviewId?: string;
+  category?: RetailProduct['category'];
+  model?: string;
+  ean?: string;
+  mpn?: string;
+  storage?: string;
+  color?: string;
+  connectivity?: RetailProduct['connectivity'];
+  vatTreatment?: 'VAT_INCLUDED' | 'VAT_EXCLUDED';
+  offerScope?: 'FIRST_PARTY' | 'MARKETPLACE';
   matchConfidence: MatchConfidenceLevel;
   title: string;
   brand: string;
@@ -253,6 +271,7 @@ export interface RetailOffer {
 }
 
 export interface RetailPriceHistoryEntry {
+  comparisonScope?: 'FIRST_PARTY_NEW_STANDALONE_VAT_INCLUDED';
   id: string; // Idempotent: `${retailerId}__${retailerSku}__${dateAthens}`
   offerId: string;
   retailerId: RetailSourceId;
@@ -308,6 +327,7 @@ export interface RetailMatchReview {
   status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'MANUALLY_LINKED';
   resolvedAt?: string;
   resolvedBy?: string;
+  previousVariantId?: string | null;
   createdAt: string;
 }
 

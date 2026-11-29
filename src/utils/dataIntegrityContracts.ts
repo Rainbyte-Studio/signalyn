@@ -36,9 +36,14 @@ export function getRetailObservationFreshness(
 }
 
 /** Current live offer is eligible for a cross-retailer price comparison. */
+export function hasComparableRetailScope(offer: RetailOffer): boolean {
+  return offer.currency === 'EUR' && offer.vatTreatment === 'VAT_INCLUDED' &&
+    offer.offerScope === 'FIRST_PARTY' && !offer.sellerId && offer.condition === 'NEW' && offer.bundle === 'STANDALONE';
+}
+
 export function isComparableRetailOffer(offer: RetailOffer, now = Date.now()): boolean {
   const timestamp = offer.lastSuccessfulFetchAt || offer.sourceVerifiedAt || offer.lastObservedAt;
-  return !!offer.canonicalProductId && offer.isLiveVerified === true && offer.priceSourceType === 'LIVE_SCRAPED' &&
+  return hasComparableRetailScope(offer) && !!offer.canonicalProductId && offer.isLiveVerified === true && offer.priceSourceType === 'LIVE_SCRAPED' &&
     offer.observationStatus === 'LIVE_VERIFIED' && offer.status === 'ACTIVE' && offer.isAvailable &&
     (offer.matchConfidence === 'EXACT' || offer.matchConfidence === 'HIGH_CONFIDENCE') &&
     getRetailObservationFreshness(timestamp, now) === 'CURRENT' &&
