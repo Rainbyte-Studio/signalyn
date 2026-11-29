@@ -21,6 +21,7 @@ const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes TTL maximum
 
 let cachedContext: CanonicalContext | null = null;
 let inflightPromise: Promise<CanonicalContext> | null = null;
+let catalogGeneration = 0;
 
 /**
  * Returns the cached server-side canonical intelligence context.
@@ -44,7 +45,8 @@ export async function getCanonicalContext(options?: {
     return inflightPromise;
   }
 
-  inflightPromise = (async () => {
+  const generation = catalogGeneration;
+  const request = (async () => {
     try {
       const db = getServerDb();
       const [companiesSnap, productsSnap, settingsSnap] = await Promise.all([
@@ -57,7 +59,7 @@ export async function getCanonicalContext(options?: {
         (d) => ({ id: d.id, ...d.data() } as Company)
       );
       const firestoreProducts = productsSnap.docs.map(
-        (d) => ({ id: d.id, ...d.data() } as Product)
+        (d) => ({ ...(d.data() as Product), catalogDocumentId: d.id })
       );
 
       const isSettingsDocExists = typeof settingsSnap.exists === 'function'
@@ -71,7 +73,7 @@ export async function getCanonicalContext(options?: {
       const canonicalCompanies = getMergedCanonicalCompanies(firestoreCompanies);
       const canonicalProducts = getMergedCanonicalProducts(firestoreProducts);
 
-      cachedContext = {
+      const context: CanonicalContext = {
         companies: firestoreCompanies,
         products: firestoreProducts,
         settings,
@@ -80,7 +82,8 @@ export async function getCanonicalContext(options?: {
         loadedAt: Date.now(),
       };
 
-      return cachedContext;
+      if (generation === catalogGeneration) cachedContext = context;
+      return context;
     } catch (err) {
       console.warn('[CanonicalContextCache] Failed to load from Firestore, falling back to static registry:', err);
       // Safe cold-start fallback
@@ -92,12 +95,13 @@ export async function getCanonicalContext(options?: {
         canonicalProducts: CANONICAL_PRODUCTS_REGISTRY,
         loadedAt: Date.now(),
       };
-    } finally {
-      inflightPromise = null;
     }
-  })();
+  })().finally(() => {
+    if (inflightPromise === request) inflightPromise = null;
+  });
 
-  return inflightPromise;
+  inflightPromise = request;
+  return request;
 }
 
 /**
@@ -108,6 +112,7 @@ export async function getCanonicalContext(options?: {
  * - Companies or Products are created/updated
  */
 export function invalidateCanonicalContextCache(): void {
+  catalogGeneration++;
   cachedContext = null;
   inflightPromise = null;
 }

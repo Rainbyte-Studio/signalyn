@@ -360,11 +360,11 @@ function runUiP223TestSuite() {
   // 17. Product Catalog cards render compact primary info with expandable aliases and evidence
   assert.ok(
     productsViewContent.includes('Dataset Scope Distinction:') &&
-      productsViewContent.includes('326 retail SKUs') &&
-      productsViewContent.includes('toggleCardExpanded(prod.id)') &&
+      productsViewContent.includes('Individual storage and color variants') &&
+      productsViewContent.includes('aria-expanded={isDetailsExpanded}') &&
       productsViewContent.includes('Evidence, Source & Aliases') &&
       productsViewContent.includes('Recognition Aliases'),
-    'ProductsView must explain the 64-model vs 326-SKU scope distinction and render compact cards with expandable Evidence, Official Source & Aliases'
+    'ProductsView must explain the strategic product versus retail variant distinction and render compact cards with expandable Evidence, Official Source & Aliases'
   );
   console.log('✓ 17. Product Catalog clarifies dataset semantics and renders compact cards with expandable evidence and aliases.');
 
@@ -372,7 +372,7 @@ function runUiP223TestSuite() {
   const canonicalProducts = getMergedCanonicalProducts();
   const catalogStats = getProductCatalogStatistics(canonicalProducts);
   const catalogIntegrity = validateProductCatalogIntegrity(canonicalProducts);
-  assert.equal(catalogIntegrity.isValid, true, 'Canonical Product Catalog must pass integrity audit');
+  assert.deepEqual(catalogIntegrity.findings.map(issue => issue.rule), ['UNSUPPORTED_LIFECYCLE'], 'Legacy commercial claims without a source must remain visible');
   assert.equal(
     catalogStats.verifiedActive + catalogStats.rumoredOrUnverified,
     catalogStats.total,

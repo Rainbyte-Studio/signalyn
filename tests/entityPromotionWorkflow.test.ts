@@ -332,10 +332,10 @@ export function runEntityPromotionWorkflowTests() {
   console.log('\n--- Test 21, 22 & 23: Visibility & Competitive SOV Protection ---');
   {
     const promotedCompany: Company = {
-      id: 'comp-nothing',
-      name: 'Nothing',
-      aliases: ['Nothing Tech'],
-      website: 'https://nothing.tech',
+      id: 'comp-untracked-fixture',
+      name: 'Untracked fixture manufacturer',
+      aliases: ['Untracked fixture manufacturer'],
+      website: 'https://example.invalid',
       isMyCompany: false,
       isCompetitor: false, // Untracked
       categories: ['Smartphones'],
@@ -343,15 +343,15 @@ export function runEntityPromotionWorkflowTests() {
     };
 
     // Tracked company check
-    const trackedId = resolveTrackedCompanyId({ companyId: 'comp-nothing', canonicalName: 'Nothing' });
-    assert(trackedId === null, '23A: Untracked company Nothing does NOT resolve as tracked competitor');
+    const trackedId = resolveTrackedCompanyId({ companyId: 'comp-untracked-fixture', canonicalName: 'Untracked fixture manufacturer' });
+    assert(trackedId === null, '23A: Untracked fixture manufacturer does NOT resolve as tracked competitor');
 
     // SOV calculation with untracked company mention
     const mockAnalyses: any[] = [
       {
         articleId: 'art-101',
         analyzedAt: '2026-10-01T00:00:00Z',
-        companies: [{ companyId: 'comp-nothing', canonicalName: 'Nothing', relevance: 'PRIMARY' }],
+        companies: [{ companyId: 'comp-untracked-fixture', canonicalName: 'Untracked fixture manufacturer', relevance: 'PRIMARY' }],
         competitiveRelevance: { categories: ['SMARTPHONES'] },
         products: [],
         topics: ['Smartphones'],
@@ -359,8 +359,8 @@ export function runEntityPromotionWorkflowTests() {
     ];
 
     const analytics = calculateCompetitiveAnalytics(mockAnalyses, [], { timeRange: 'all' });
-    const nothingInSov = analytics.companyRows.some((r) => r.companyName === 'Nothing');
-    assert(nothingInSov === false, '23B: Untracked company Nothing is strictly EXCLUDED from Share of Voice');
+    const nothingInSov = analytics.companyRows.some((r) => r.companyName === 'Untracked fixture manufacturer');
+    assert(nothingInSov === false, '23B: Untracked fixture manufacturer is strictly EXCLUDED from Share of Voice');
 
     // Test 24: Legacy APPROVED status compatibility
     const legacyReview: EntityReview = {

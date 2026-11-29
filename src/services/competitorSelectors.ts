@@ -30,7 +30,7 @@ import {
   getMergedCanonicalProducts,
 } from './canonicalEntities';
 import { VERIFIED_GREEK_MARKET_EVIDENCE } from './marketEvidenceRegistry';
-import { matchesLifecycleFilter } from './productAuditRegistry';
+import { productVerificationStatus } from './productAuditRegistry';
 
 /**
  * Standard hardware categories supported by Signalyn.
@@ -138,7 +138,7 @@ export function isCompanyRelevantToCategory(
   );
 
   const verifiedActiveProducts = allMatchingProducts.filter(
-    (p) => p.lifecycle === 'RELEASED' || p.lifecycle === 'ANNOUNCED'
+    p => productVerificationStatus(p).verifiedActive
   );
   const rumoredProducts = allMatchingProducts.filter(
     (p) => p.lifecycle === 'RUMORED' || p.lifecycle === 'PROTOTYPE'
@@ -148,7 +148,7 @@ export function isCompanyRelevantToCategory(
     if (verifiedActiveProducts.length > 0 && rumoredProducts.length > 0) {
       reasons.push(`${allMatchingProducts.length} catalog products (${verifiedActiveProducts.length} active, ${rumoredProducts.length} rumored)`);
     } else {
-      reasons.push(`${allMatchingProducts.length} verified products in catalog`);
+      reasons.push(`${allMatchingProducts.length} products in catalog`);
     }
   }
 

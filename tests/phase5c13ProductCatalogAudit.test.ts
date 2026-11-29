@@ -75,8 +75,8 @@ async function runPhase5C13Tests() {
   assert(stats.released === 38, `Released products must be 38, got ${stats.released}`);
   assert(stats.announced === 1, `Announced products must be 1 (Xiaomi 15 Ultra), got ${stats.announced}`);
   assert(stats.rumored === 17, `Rumored products must be 17, got ${stats.rumored}`);
-  assert(stats.verifiedActive === 39, `Verified active products must be 39 (38 released + 1 announced), got ${stats.verifiedActive}`);
-  assert(stats.rumoredOrUnverified === 17, `Rumored or unverified must be 17, got ${stats.rumoredOrUnverified}`);
+  assert(stats.verifiedActive === 38, `Verified active products must be 38 with attributable evidence, got ${stats.verifiedActive}`);
+  assert(stats.rumoredOrUnverified === 18, `Rumored or unverified must be 18, got ${stats.rumoredOrUnverified}`);
   console.log(`  ✓ PASS: 2: Exact distribution verified: 38 Released, 1 Announced, 17 Rumored`);
 
   // -------------------------------------------------------------------------
@@ -187,11 +187,12 @@ async function runPhase5C13Tests() {
   // -------------------------------------------------------------------------
   console.log('\n--- Test 7: validateProductCatalogIntegrity Engine ---');
   const report = validateProductCatalogIntegrity(allProducts);
-  assert(report.isValid, `Canonical catalog must pass all integrity rules. Issues: ${report.issues.join(', ')}`);
-  assert(report.issues.length === 0, 'Zero integrity violations in canonical catalog');
+  assert(!report.isValid, 'Missing announcement source must be visible');
+  assert(report.findings.length === 1 && report.findings[0].productId === 'prod-xm-15u' &&
+    report.findings[0].rule === 'UNSUPPORTED_LIFECYCLE', 'The legacy announcement lacks an attributable source');
   assert(report.totalProducts === 56, '56 total products validated');
   assert(report.auditedProductsCount === 56, 'All 56 audited');
-  assert(report.verifiedActiveCount === 39, '39 verified active');
+  assert(report.verifiedActiveCount === 38, '38 verified active');
   assert(report.rumoredCount === 17, '17 rumored');
 
   // Test detection of invalid product ID schema
@@ -226,7 +227,7 @@ async function runPhase5C13Tests() {
   assert(matchesLifecycleFilter('RELEASED', 'RUMORED_OR_UNVERIFIED') === false, 'RUMORED_OR_UNVERIFIED rejects RELEASED');
 
   const verifiedActiveList = filterProductsByLifecycle(allProducts, 'VERIFIED_ACTIVE');
-  assert(verifiedActiveList.length === 39, `filterProductsByLifecycle for VERIFIED_ACTIVE must return 39, got ${verifiedActiveList.length}`);
+  assert(verifiedActiveList.length === 38, `filterProductsByLifecycle for VERIFIED_ACTIVE must return 38, got ${verifiedActiveList.length}`);
 
   const rumoredList = filterProductsByLifecycle(allProducts, 'RUMORED_OR_UNVERIFIED');
   assert(rumoredList.length === 17, `filterProductsByLifecycle for RUMORED_OR_UNVERIFIED must return 17, got ${rumoredList.length}`);

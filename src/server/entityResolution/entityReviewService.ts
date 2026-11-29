@@ -1,4 +1,8 @@
-import { writeArticleDependencies } from '../articleDeletionTombstones';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import { isProductVerification, productEntryTypeFromLevel } from '../../services/productAuditRegistry';
+import { normalizeCatalogCategoryDisplay } from '../../utils/dataIntegrityContracts';
+import { assertArticlesNotDeleted, writeArticleDependencies } from '../articleDeletionTombstones';
+import { HISTORICAL_CLEANUP_LEASE_PATH } from '../maintenanceLock';
 /**
  * Signalyn Server-Side Entity Review & Resolution Service (Phase 4B.3 / Phase 5S-D2-B)
  * 
@@ -17,6 +21,7 @@ import {
   ReviewStatus,
   ProductLifecycleStatus,
   ProductEntityLevel,
+  ProductVerification,
 } from '../../types';
 import { normalizeDeviceCategory } from '../../utils/categoryModel';
 import {
@@ -24,6 +29,7 @@ import {
   CANONICAL_PRODUCTS_REGISTRY,
   checkCompanyCollision,
   checkProductCollision,
+  catalogProductCategoryKey,
   CompanyResolutionResult,
   generateCanonicalCompanyId,
   generateCanonicalProductId,
@@ -317,9 +323,11 @@ export async function linkEntityReviewToExisting(
     canonicalName: string;
     entityType: 'COMPANY' | 'PRODUCT';
     addAlias?: boolean;
-  }
+  },
+  actor = 'review-service',
+  db = getServerDb(),
 ): Promise<{ success: boolean; review: EntityReview }> {
-  const db = getServerDb();
+  if (params.entityType === 'PRODUCT') return linkProductReview(reviewId, params, actor, db);
   const reviewRef = db.collection('entityReview').doc(reviewId);
   const revSnap = await reviewRef.get();
   const isRevExists = typeof revSnap.exists === 'function' ? (revSnap as any).exists() : Boolean(revSnap.exists);
@@ -345,41 +353,6 @@ export async function linkEntityReviewToExisting(
         const currentAliases = compData.aliases || [];
         if (!currentAliases.some((a) => normalizeCompanyName(a) === normalizeCompanyName(review.detectedName))) {
           await db.collection('companies').doc(params.canonicalId).update(cleanServerData({
-            aliases: [...currentAliases, review.detectedName],
-            updatedAt: now,
-          }));
-        }
-      }
-    }
-  } else {
-    const prodDoc = await db.collection('products').doc(params.canonicalId).get();
-    const isProdExists = (typeof prodDoc.exists === 'function' ? (prodDoc as any).exists() : Boolean(prodDoc.exists)) ||
-      CANONICAL_PRODUCTS_REGISTRY.some((p) => p.id === params.canonicalId);
-    if (!isProdExists) {
-      throw new Error(`Target product "${params.canonicalId}" does not exist in canonical registry.`);
-    }
-
-    const targetCategory = prodDoc.exists
-      ? (prodDoc.data() as Product).category
-      : CANONICAL_PRODUCTS_REGISTRY.find((p) => p.id === params.canonicalId)?.category || 'OTHER';
-
-    if (review.category && review.category !== 'OTHER') {
-      const normReviewCat = normalizeDeviceCategory(review.category);
-      const normTargetCat = normalizeDeviceCategory(targetCategory);
-      if (normReviewCat !== 'OTHER' && normTargetCat !== 'OTHER' && normReviewCat !== normTargetCat) {
-        throw new Error(
-          `Incompatible categories: review category "${normReviewCat}" cannot link to product in category "${normTargetCat}".`
-        );
-      }
-    }
-
-    if (params.addAlias && review.detectedName) {
-      const aliasValidation = validateCanonicalAlias(review.detectedName);
-      if (aliasValidation.valid && prodDoc.exists) {
-        const prodData = prodDoc.data() as Product;
-        const currentAliases = prodData.aliases || [];
-        if (!currentAliases.some((a) => normalizeEntityKey(a) === normalizeEntityKey(review.detectedName))) {
-          await db.collection('products').doc(params.canonicalId).update(cleanServerData({
             aliases: [...currentAliases, review.detectedName],
             updatedAt: now,
           }));
@@ -494,96 +467,241 @@ export async function promoteEntityReviewToCompany(
 /**
  * Promotes an unresolved PRODUCT EntityReview into a first-class canonical Product (Server Admin SDK).
  */
+export interface ProductPromotionInput {
+  name: string;
+  companyId: string;
+  category: string;
+  subcategory?: string;
+  lifecycle?: ProductLifecycleStatus;
+  entityLevel?: ProductEntityLevel;
+  aliases?: string[];
+}
+
+export class CatalogReviewError extends Error {
+  constructor(message: string, public readonly status = 400) {
+    super(message);
+  }
+}
+
+function requireDocumentId(id: unknown): asserts id is string {
+  if (typeof id !== 'string' || !id.trim() || id.length > 220 || id.includes('/') || id === '.' || id === '..') {
+    throw new CatalogReviewError('Invalid catalog document identifier.');
+  }
+}
+
+function requireCanonicalProductId(id: string) {
+  if (!/^prod-[a-z0-9]+-[a-z0-9_-]+$/.test(id)) throw new CatalogReviewError('Invalid canonical product identifier.');
+}
+
+async function readProductReview(tx: Transaction, db: Firestore, reviewId: string) {
+  const ref = db.collection('entityReview').doc(reviewId);
+  const snapshot = await tx.get(ref);
+  if (!snapshot.exists) throw new CatalogReviewError('Product review does not exist.', 404);
+  const review = snapshot.data() as EntityReview;
+  const lease = (await tx.get(db.doc(HISTORICAL_CLEANUP_LEASE_PATH))).data();
+  if (lease?.status === 'ACTIVE' && lease.expiresAtMs > Date.now()) {
+    throw new CatalogReviewError('Historical cleanup is active. Retry the decision after it completes.', 409);
+  }
+  await assertArticlesNotDeleted(db, tx, [review.articleId, ...(review.articleIds || [])].filter(Boolean));
+  if ((review.entityType || review.type) !== 'PRODUCT') throw new CatalogReviewError('Review must refer to a product.');
+  return { ref, review };
+}
+
+async function readProductCatalog(tx: Transaction, db: Firestore) {
+  // Serialize catalog identity and alias decisions, including decisions that create different documents.
+  const guard = db.collection('system').doc('productCatalogRevision');
+  await tx.get(guard);
+  const rows = await tx.get(db.collection('products'));
+  const persisted = rows.docs.map(doc => ({ ...(doc.data() as Product), catalogDocumentId: doc.id }));
+  return { guard, persisted, products: getMergedCanonicalProducts(persisted) };
+}
+
+function assertCompatibleReviewCategory(review: EntityReview, category: string) {
+  const expected = normalizeDeviceCategory(review.category);
+  if (expected !== 'UNKNOWN' && catalogProductCategoryKey(review.category) !== 'other' &&
+      catalogProductCategoryKey(review.category) !== catalogProductCategoryKey(category)) {
+    throw new CatalogReviewError('Review category does not match the canonical product category.');
+  }
+}
+
+async function linkProductReview(
+  reviewId: string,
+  params: { canonicalId: string; addAlias?: boolean },
+  actor: string,
+  db: Firestore,
+): Promise<{ success: boolean; review: EntityReview }> {
+  requireDocumentId(reviewId);
+  requireDocumentId(params.canonicalId);
+  requireCanonicalProductId(params.canonicalId);
+  if (params.addAlias !== undefined && typeof params.addAlias !== 'boolean') throw new CatalogReviewError('Invalid alias option.');
+  const result = await db.runTransaction(async tx => {
+    const { ref, review } = await readProductReview(tx, db, reviewId);
+    if (review.status === 'RESOLVED_EXISTING' && review.canonicalId === params.canonicalId &&
+        Boolean(review.aliasAdded) === Boolean(params.addAlias)) return review;
+    if (review.status !== 'PENDING') throw new CatalogReviewError('Review has already been decided.', 409);
+    const { guard, products, persisted } = await readProductCatalog(tx, db);
+    const target = products.find(product => product.id === params.canonicalId);
+    if (!target) throw new CatalogReviewError('Canonical product does not exist.', 404);
+    assertCompatibleReviewCategory(review, target.category);
+    const now = new Date().toISOString();
+    if (params.addAlias) {
+      const alias = review.detectedName?.trim();
+      if (!alias || !validateCanonicalAlias(alias).valid) throw new CatalogReviewError('The review does not contain a valid alias.');
+      const key = normalizeEntityKey(alias);
+      const collision = products.some(product => product.id !== target.id && product.companyId === target.companyId &&
+        [product.name, ...product.aliases].some(label => normalizeEntityKey(label) === key));
+      if (collision) throw new CatalogReviewError('Alias is already used by another product for this manufacturer.', 409);
+      const legacy = persisted.find(product => product.id === target.id);
+      if (legacy && (legacy.catalogDocumentId !== target.id || legacy.companyId !== target.companyId || typeof legacy.name !== 'string' ||
+          normalizeEntityKey(legacy.name) !== normalizeEntityKey(target.name) ||
+          catalogProductCategoryKey(legacy.category) !== catalogProductCategoryKey(target.category))) {
+        throw new CatalogReviewError('Resolve the stored identity conflict before changing aliases.', 409);
+      }
+      if (![target.name, ...target.aliases].some(label => normalizeEntityKey(label) === key)) {
+        const productRef = db.collection('products').doc(target.id);
+        const aliases = [...target.aliases, alias];
+        if (legacy) tx.update(productRef, { aliases, updatedAt: now });
+        else {
+          const raw = CANONICAL_PRODUCTS_REGISTRY.find(product => product.id === target.id);
+          if (!raw) throw new CatalogReviewError('The product has no authoritative record.', 409);
+          tx.create(productRef, cleanServerData({ ...raw, aliases, updatedAt: now, provenance: 'canonical-alias-review:' + reviewId }));
+        }
+      }
+    }
+    const decision = {
+      status: 'RESOLVED_EXISTING', canonicalId: target.id, canonicalName: target.name,
+      resolutionType: 'EXISTING', resolutionMethod: 'MANUAL_LINK', aliasAdded: Boolean(params.addAlias),
+      resolvedAt: now, reviewedAt: now, resolvedBy: actor,
+    } as const;
+    tx.update(ref, decision);
+    tx.set(guard, { updatedAt: now });
+    return { ...review, ...decision };
+  }, { maxAttempts: 5 });
+  invalidateCanonicalContextCache();
+  return { success: true, review: result };
+}
+
 export async function promoteEntityReviewToProduct(
   reviewId: string,
-  productData: {
-    name: string;
-    companyId: string;
-    category: string;
-    subcategory?: string;
-    lifecycle?: ProductLifecycleStatus;
-    entityLevel?: ProductEntityLevel;
-    aliases?: string[];
-  }
+  productData: ProductPromotionInput,
+  actor = 'review-service',
+  db = getServerDb(),
 ): Promise<{ success: boolean; product: Product }> {
-  const db = getServerDb();
-  const reviewRef = db.collection('entityReview').doc(reviewId);
-  const revSnap = await reviewRef.get();
-  const isRevExists = typeof revSnap.exists === 'function' ? (revSnap as any).exists() : Boolean(revSnap.exists);
-  if (!isRevExists) {
-    throw new Error(`EntityReview "${reviewId}" does not exist.`);
+  requireDocumentId(reviewId);
+  requireDocumentId(productData?.companyId);
+  const name = typeof productData.name === 'string' ? productData.name.trim() : '';
+  const deviceCategory = normalizeDeviceCategory(productData.category);
+  const entityLevel = productData.entityLevel || 'PRODUCT_MODEL';
+  const entryType = productEntryTypeFromLevel(entityLevel);
+  const lifecycle = productData.lifecycle || 'UNKNOWN';
+  if (!name || name.length > 180 || !normalizeEntityKey(name) || !entryType ||
+      deviceCategory === 'UNKNOWN' || catalogProductCategoryKey(productData.category) === 'other' ||
+      !['UNKNOWN', 'RUMORED', 'PROTOTYPE', 'ANNOUNCED', 'RELEASED', 'DISCONTINUED'].includes(lifecycle) ||
+      (productData.subcategory !== undefined && typeof productData.subcategory !== 'string') ||
+      (productData.aliases !== undefined && !Array.isArray(productData.aliases))) {
+    throw new CatalogReviewError('A name, valid category, lifecycle and entity level are required.');
   }
-
-  const cleanName = productData.name.trim();
-  if (!cleanName) {
-    throw new Error('Product name cannot be empty.');
+  const aliases = new Map<string, string>();
+  for (const alias of productData.aliases || []) {
+    if (typeof alias !== 'string' || !validateCanonicalAlias(alias).valid) throw new CatalogReviewError('Invalid product alias.');
+    aliases.set(normalizeEntityKey(alias), alias.trim());
   }
-
-  if (!productData.companyId) {
-    throw new Error('companyId is required for canonical product promotion.');
-  }
-
-  const prodSnap = await db.collection('products').get();
-  const firestoreProducts = prodSnap.docs.map((d) => d.data() as Product);
-  const allProducts = getMergedCanonicalProducts(firestoreProducts);
-
-  const rawAliases = productData.aliases || [];
-  const cleanAliases: string[] = [];
-  for (const a of rawAliases) {
-    const val = validateCanonicalAlias(a);
-    if (!val.valid) {
-      throw new Error(`Invalid alias "${a}": ${val.reason}`);
+  const id = generateCanonicalProductId(productData.companyId, name);
+  requireCanonicalProductId(id);
+  const product = await db.runTransaction(async tx => {
+    const { ref, review } = await readProductReview(tx, db, reviewId);
+    const { guard, products, persisted } = await readProductCatalog(tx, db);
+    const existing = persisted.find(row => row.id === id && row.catalogDocumentId === id);
+    if (review.status === 'PROMOTED_NEW' && review.canonicalId === id && existing &&
+        existing.companyId === productData.companyId && normalizeEntityKey(existing.name) === normalizeEntityKey(name) &&
+        catalogProductCategoryKey(existing.category) === catalogProductCategoryKey(productData.category) && existing.entityLevel === entityLevel) {
+      const { catalogDocumentId: ignored, ...stored } = existing;
+      return stored;
     }
-    cleanAliases.push(a.trim());
-  }
-
-  const collision = checkProductCollision(
-    cleanName,
-    productData.category,
-    productData.companyId,
-    cleanAliases,
-    allProducts
-  );
-  if (collision.hasCollision) {
-    throw new Error(
-      `Cannot promote product "${cleanName}": ${collision.reason} Please link to existing canonical entity instead.`
-    );
-  }
-
-  const productId = generateCanonicalProductId(productData.companyId, cleanName);
-  const now = new Date().toISOString();
-
-  const newProduct: Product = {
-    id: productId,
-    companyId: productData.companyId,
-    name: cleanName,
-    aliases: cleanAliases,
-    category: productData.category,
-    subcategory: productData.subcategory || undefined,
-    active: true,
-    lifecycle: productData.lifecycle || 'UNKNOWN',
-    entityLevel: productData.entityLevel || 'PRODUCT_MODEL',
-    createdAt: now,
-    updatedAt: now,
-    provenance: `promoted_from_review_${reviewId}`,
-  };
-
-  const batch = db.batch();
-  batch.set(db.collection('products').doc(productId), cleanServerData(newProduct));
-  batch.update(reviewRef, cleanServerData({
-    status: 'PROMOTED_NEW',
-    canonicalId: productId,
-    canonicalName: cleanName,
-    resolutionType: 'PROMOTED_NEW',
-    resolutionMethod: 'MANUAL_PROMOTION',
-    resolvedAt: now,
-    reviewedAt: now,
-  }));
-
-  await batch.commit();
+    if (review.status !== 'PENDING') throw new CatalogReviewError('Review has already been decided.', 409);
+    assertCompatibleReviewCategory(review, productData.category);
+    const company = await tx.get(db.collection('companies').doc(productData.companyId));
+    if (!company.exists && !CANONICAL_COMPANIES_REGISTRY.some(entry => entry.id === productData.companyId)) {
+      throw new CatalogReviewError('Select an existing canonical manufacturer.');
+    }
+    const collision = checkProductCollision(name, productData.category, productData.companyId, [...aliases.values()], products);
+    const sameManufacturerAlias = products.some(candidate => candidate.companyId === productData.companyId &&
+      [candidate.name, ...candidate.aliases].some(label => aliases.has(normalizeEntityKey(label)) || normalizeEntityKey(label) === normalizeEntityKey(name)));
+    if (existing || collision.hasCollision || sameManufacturerAlias) {
+      throw new CatalogReviewError(collision.reason || 'Product identity or alias is already in use.', 409);
+    }
+    const now = new Date().toISOString();
+    const next: Product = {
+      id, companyId: productData.companyId, name, aliases: [...aliases.values()],
+      category: normalizeCatalogCategoryDisplay(productData.category), subcategory: productData.subcategory,
+      lifecycle, entityLevel, entryType, active: true, createdAt: now, updatedAt: now,
+      provenance: 'promoted_from_review_' + reviewId,
+    };
+    tx.create(db.collection('products').doc(id), cleanServerData(next));
+    tx.update(ref, {
+      status: 'PROMOTED_NEW', canonicalId: id, canonicalName: name,
+      resolutionType: 'PROMOTED_NEW', resolutionMethod: 'MANUAL_PROMOTION',
+      resolvedAt: now, reviewedAt: now, resolvedBy: actor,
+    });
+    tx.set(guard, { updatedAt: now });
+    return next;
+  }, { maxAttempts: 5 });
   invalidateCanonicalContextCache();
+  return { success: true, product };
+}
 
-  return { success: true, product: newProduct };
+export async function recordProductVerification(
+  productId: string,
+  input: Omit<ProductVerification, 'productId' | 'verifiedAt' | 'reviewedBy'> & { lifecycle?: ProductLifecycleStatus },
+  actor: string,
+  db = getServerDb(),
+): Promise<ProductVerification> {
+  requireDocumentId(productId);
+  requireCanonicalProductId(productId);
+  const record: ProductVerification = {
+    id: input?.id, productId, source: input?.source,
+    ...(input?.sourceUrl !== undefined ? { sourceUrl: input.sourceUrl } : {}),
+    ...(input?.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
+    ...(input?.lifecycle !== undefined ? { lifecycleTransition: input.lifecycle } : {}),
+    claim: input?.claim, evidenceType: input?.evidenceType, scope: input?.scope, decision: input?.decision,
+    ...(input?.claimAttested === true ? { claimAttested: true } : {}),
+    provenance: input?.provenance, verifiedAt: new Date().toISOString(), reviewedBy: actor,
+  };
+  requireDocumentId(record.id);
+  if (!isProductVerification(record, productId)) throw new CatalogReviewError('Evidence requires a compatible claim, source, scope and decision.');
+  const result = await db.runTransaction(async tx => {
+    const ref = db.collection('products').doc(productId);
+    const snapshot = await tx.get(ref);
+    const stored = snapshot.data() as Product | undefined;
+    const raw = CANONICAL_PRODUCTS_REGISTRY.find(product => product.id === productId);
+    if (!stored && !raw) throw new CatalogReviewError('Canonical product does not exist.', 404);
+    if (stored && (stored.id !== productId || (raw &&
+      (stored.companyId !== raw.companyId || typeof stored.name !== 'string' || normalizeEntityKey(stored.name) !== normalizeEntityKey(raw.name) ||
+       catalogProductCategoryKey(stored.category) !== catalogProductCategoryKey(raw.category))))) {
+      throw new CatalogReviewError('Resolve the stored identity conflict before recording evidence.', 409);
+    }
+    if (stored?.verificationRecords !== undefined && !Array.isArray(stored.verificationRecords)) {
+      throw new CatalogReviewError('Existing evidence requires inspection.', 409);
+    }
+    const records = stored?.verificationRecords || [];
+    const sameId = records.filter(entry => entry?.id === record.id);
+    if (sameId.length > 1) throw new CatalogReviewError('Duplicate evidence decision IDs require inspection.', 409);
+    const prior = sameId[0];
+    if (prior) {
+      if (isProductVerification(prior, productId) &&
+          [...new Set([...Object.keys(prior), ...Object.keys(record)])].filter(key => key !== 'verifiedAt').every(key =>
+            prior[key as keyof ProductVerification] === record[key as keyof ProductVerification])) return prior;
+      throw new CatalogReviewError('Evidence decision ID is already in use.', 409);
+    }
+    const committed = { ...record, verifiedAt: snapshot.readTime.toDate().toISOString() };
+    const verificationRecords = [...records, committed];
+    const updates = cleanServerData({ verificationRecords, lifecycle: committed.lifecycleTransition, updatedAt: committed.verifiedAt });
+    if (stored) tx.update(ref, updates);
+    else if (raw) tx.create(ref, cleanServerData({ ...raw, ...updates }));
+    return committed;
+  });
+  invalidateCanonicalContextCache();
+  return result;
 }
 
 /**

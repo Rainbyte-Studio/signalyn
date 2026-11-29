@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { submitCatalogVerification } from '../../services/entityReviewClientService';
 import { useApp } from '../../context/AppContext';
 import {
   Smartphone,
@@ -18,13 +19,16 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
-  getMergedCanonicalProducts,
+  inspectCanonicalProductCatalog,
   getMergedCanonicalCompanies,
 } from '../../services/canonicalEntities';
 import {
   matchesLifecycleFilter,
   getProductCatalogStatistics,
-  validateProductCatalogIntegrity,
+  productVerificationStatus,
+  isProductVerification,
+  isProductEvidenceUrl,
+  PRODUCT_EVIDENCE_CLAIMS,
   getProductMarketEvidence,
 } from '../../services/productAuditRegistry';
 import {
@@ -37,14 +41,82 @@ import {
   PageHeader,
   EmptyStateCard,
   SemanticBadge,
+  PaginationBar,
+  Button,
 } from '../common/DesignSystem';
 import {
   normalizeCatalogCategoryDisplay,
   ensureFiniteCount,
 } from '../../utils/dataIntegrityContracts';
 
+function CatalogVerificationForm({ productId, reload }: { productId: string; reload: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ message: string; error: boolean }>();
+  const [decisionId, setDecisionId] = useState<string>();
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const data = Object.fromEntries(Array.from(new FormData(form), ([key, value]) => [key, String(value).trim()]).filter(([, value]) => value));
+    const id = decisionId || crypto.randomUUID();
+    setDecisionId(id);
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      await submitCatalogVerification(productId, { ...data, id });
+      setDecisionId(undefined);
+      form.reset();
+      setNotice({ message: 'Verification decision saved.', error: false });
+      await reload();
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Verification could not be saved.', error: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const control = 'w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200';
+  return (
+    <details className="rounded-lg border border-slate-800 p-3 text-xs">
+      <summary className="cursor-pointer font-medium">Record verification decision</summary>
+      <form onSubmit={submit} className="mt-3 space-y-2">
+        <fieldset disabled={busy} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="space-y-1">Claim
+            <select name="claim" required className={control}>
+              {PRODUCT_EVIDENCE_CLAIMS.map(claim => <option key={claim} value={claim}>{claim.replaceAll('_', ' ')}</option>)}
+            </select>
+          </label>
+          <label className="space-y-1">Decision
+            <select name="decision" className={control}><option value="VERIFIED">Verified</option><option value="REJECTED">Rejected</option></select>
+          </label>
+          <label className="space-y-1">Evidence type
+            <select name="evidenceType" className={control}>
+              <option value="MANUFACTURER">Manufacturer</option><option value="RETAILER">Retailer</option><option value="DOCUMENT">Document</option>
+            </select>
+          </label>
+          <label className="space-y-1">Scope
+            <select name="scope" className={control}><option value="GLOBAL">Global</option><option value="GR">Greece</option></select>
+          </label>
+          <label className="space-y-1">Source<input name="source" required maxLength={300} className={control} /></label>
+          <label className="space-y-1">HTTPS source URL<input name="sourceUrl" type="url" maxLength={1500} className={control} /></label>
+          <label className="space-y-1">Stable source ID<input name="sourceId" maxLength={300} className={control} /></label>
+          <label className="space-y-1">Lifecycle change
+            <select name="lifecycle" className={control}>
+              <option value="">Keep current lifecycle</option><option value="ANNOUNCED">Announced</option>
+              <option value="RELEASED">Released</option><option value="DISCONTINUED">Discontinued</option>
+            </select>
+          </label>
+          <label className="space-y-1 sm:col-span-2">How the source supports or contradicts this claim<textarea name="provenance" required maxLength={2000} className={control} /></label>
+          <label className="flex gap-2 sm:col-span-2"><input type="checkbox" name="claimAttested" value="true" /> I inspected the source and confirmed it supports this exact claim and scope.</label>
+        </fieldset>
+        <Button type="submit" size="sm" variant="secondary" disabled={busy}>{busy ? 'Saving…' : 'Save decision'}</Button>
+        {notice && <p role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
+      </form>
+    </details>
+  );
+}
+
 export const ProductsView: React.FC = () => {
-  const { products, companies } = useApp();
+  const { products, companies, isLoading, error, canManage, refreshData } = useApp();
   const [searchQuery, setSearchQuery] = useState('');
   const [companyFilter, setCompanyFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
@@ -53,11 +125,20 @@ export const ProductsView: React.FC = () => {
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [expandAll, setExpandAll] = useState<boolean>(false);
 
-  const allProducts = useMemo(() => getMergedCanonicalProducts(products), [products]);
+  const [page, setPage] = useState(1);
+  const [sort, setSort] = useState('NAME_ASC');
+  const { products: allProducts, report: integrityReport } = useMemo(
+    () => inspectCanonicalProductCatalog(products, companies), [products, companies]);
+  const issuesByProduct = useMemo(() => integrityReport.findings.reduce((groups, finding) => {
+      const group = groups.get(finding.productId) || [];
+      group.push(finding);
+      groups.set(finding.productId, group);
+      return groups;
+    }, new Map<string, typeof integrityReport.findings>()),
+    [integrityReport.findings]);
   const allCompanies = useMemo(() => getMergedCanonicalCompanies(companies), [companies]);
 
   const stats = useMemo(() => getProductCatalogStatistics(allProducts), [allProducts]);
-  const integrityReport = useMemo(() => validateProductCatalogIntegrity(allProducts), [allProducts]);
 
   const getCompanyName = (companyId: string) => {
     const found = allCompanies.find((c) => c.id === companyId);
@@ -85,11 +166,18 @@ export const ProductsView: React.FC = () => {
         categoryFilter === 'ALL' ||
         normalizeCatalogCategoryDisplay(p.category) ===
           normalizeCatalogCategoryDisplay(categoryFilter);
-      const matchesLife = matchesLifecycleFilter(p.lifecycle, lifecycleFilter);
+      const matchesLife = lifecycleFilter === 'VERIFIED_ACTIVE'
+        ? productVerificationStatus(p).verifiedActive
+        : matchesLifecycleFilter(p.lifecycle, lifecycleFilter);
       const matchesEntry = entryTypeFilter === 'ALL' || p.entryType === entryTypeFilter;
       return matchesSearch && matchesCompany && matchesCat && matchesLife && matchesEntry;
-    });
-  }, [allProducts, searchQuery, companyFilter, categoryFilter, lifecycleFilter, entryTypeFilter]);
+    }).sort((left, right) => (sort === 'NAME_DESC' ? -1 : 1) *
+      (left.name.localeCompare(right.name) || left.id.localeCompare(right.id)));
+  }, [allProducts, searchQuery, companyFilter, categoryFilter, lifecycleFilter, entryTypeFilter, sort]);
+  const pageSize = 18;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const visiblePage = Math.min(page, totalPages);
+  const visibleProducts = filtered.slice((visiblePage - 1) * pageSize, visiblePage * pageSize);
 
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
@@ -99,15 +187,12 @@ export const ProductsView: React.FC = () => {
     entryTypeFilter !== 'ALL';
 
   const handleClearFilters = () => {
+    setPage(1);
     setSearchQuery('');
     setCompanyFilter('ALL');
     setCategoryFilter('ALL');
     setLifecycleFilter('ALL');
     setEntryTypeFilter('ALL');
-  };
-
-  const toggleCardExpanded = (productId: string) => {
-    setExpandedCards((prev) => ({ ...prev, [productId]: !prev[productId] }));
   };
 
   const renderLifecycleBadge = (lifecycle?: ProductLifecycleStatus) => {
@@ -189,7 +274,7 @@ export const ProductsView: React.FC = () => {
         description={`Tracking ${allProducts.length} canonical hardware models, series, and families across ${categories.length} strategic domains with grounded lifecycle provenance and Greek market availability.`}
         actions={
           <button
-            onClick={() => setExpandAll((prev) => !prev)}
+            onClick={() => { setExpandAll(previous => !previous); setExpandedCards({}); }}
             className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-mono text-slate-300 flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             {expandAll ? (
@@ -212,10 +297,10 @@ export const ProductsView: React.FC = () => {
         <div className="flex items-start sm:items-center gap-2.5 text-slate-300">
           <Database className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5 sm:mt-0" />
           <div className="leading-relaxed">
-            <strong className="text-white">Dataset Scope Distinction:</strong> This catalog tracks{' '}
+            <strong className="text-slate-100">Dataset Scope Distinction:</strong> This catalog tracks{' '}
             <strong className="text-indigo-300">{allProducts.length} Strategic Hardware Models, Series & Families</strong>{' '}
             (including <strong className="text-emerald-400">{stats.verifiedActive} Verified Active</strong> commercial lines and{' '}
-            <strong className="text-amber-400">{stats.rumoredOrUnverified} Rumored / Roadmap</strong> entities) used for NLP entity recognition and competitive intelligence. Individual storage/color retail SKUs (<strong className="text-slate-200">326 retail SKUs</strong>) are managed separately in{' '}
+            <strong className="text-amber-400">{integrityReport.rumoredCount} Rumored</strong> entities) used for NLP entity recognition and competitive intelligence. Individual storage and color variants are managed in{' '}
             <span className="font-mono text-indigo-300">Retail Price Intelligence</span>.
           </div>
         </div>
@@ -224,10 +309,13 @@ export const ProductsView: React.FC = () => {
           <SemanticBadge variant={integrityReport.isValid ? 'verified' : 'error'}>
             {integrityReport.isValid
               ? `Catalog Integrity: ${integrityReport.auditedProductsCount}/${integrityReport.totalProducts} Audited`
-              : `${integrityReport.auditedProductsCount}/${integrityReport.totalProducts} Audited • ${integrityReport.issues.length} Integrity Issues`}
+              : `${integrityReport.auditedProductsCount}/${integrityReport.totalProducts} Audited · ${integrityReport.issues.length} Integrity Finding${integrityReport.issues.length === 1 ? '' : 's'}`}
           </SemanticBadge>
         </div>
       </div>
+
+      {isLoading && <p role="status" className="text-sm text-slate-300">Loading stored records. The catalog below shows the available data.</p>}
+      {error && !isLoading && <p role="alert" className="text-sm text-amber-300">Workspace data could not be refreshed. This catalog may be incomplete.</p>}
 
       {/* C2: Audit Summary KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -236,12 +324,11 @@ export const ProductsView: React.FC = () => {
             <span className="font-mono uppercase text-[11px]">Verified Active</span>
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
           </div>
-          <div className="text-2xl font-bold text-white tabular-nums">
+          <div className="text-2xl font-bold text-slate-100 tabular-nums">
             {ensureFiniteCount(stats.verifiedActive)}
           </div>
           <div className="mt-2 pt-2 border-t border-slate-800/80 text-[11px] text-slate-400 font-mono">
-            <strong className="text-emerald-400">{ensureFiniteCount(stats.released)}</strong> Released •{' '}
-            <strong className="text-sky-400">{ensureFiniteCount(stats.announced)}</strong> Announced
+            Active entries with verified release or announcement evidence
           </div>
         </div>
 
@@ -251,10 +338,10 @@ export const ProductsView: React.FC = () => {
             <AlertTriangle className="w-4 h-4 text-amber-400" />
           </div>
           <div className="text-2xl font-bold text-amber-400 tabular-nums">
-            {ensureFiniteCount(stats.rumoredOrUnverified)}
+            {integrityReport.rumoredCount}
           </div>
           <div className="mt-2 pt-2 border-t border-slate-800/80 text-[11px] text-slate-400 font-mono">
-            Unannounced supply-chain & roadmap signals
+            Records classified as rumored
           </div>
         </div>
 
@@ -296,39 +383,32 @@ export const ProductsView: React.FC = () => {
 
       {/* C6: Actionable Integrity Alert Banner if Violations Detected */}
       {!integrityReport.isValid && (
-        <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl p-4 text-xs text-rose-300 space-y-1.5">
-          <div className="font-semibold flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-              <span>
-                Catalog Integrity Audit Issues Detected ({integrityReport.issues.length} issue
-                {integrityReport.issues.length === 1 ? '' : 's'} across{' '}
-                {integrityReport.totalProducts - integrityReport.auditedProductsCount} unaudited
-                entry)
-              </span>
-            </div>
-            <span className="font-mono text-[11px] text-rose-300/90">
-              {integrityReport.auditedProductsCount}/{integrityReport.totalProducts} Audited
-            </span>
-          </div>
-          <ul className="list-disc list-inside text-[11px] text-rose-300/80 space-y-0.5 font-mono">
-            {integrityReport.issues.map((issue, idx) => (
-              <li key={idx}>{issue}</li>
+        <details className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm">
+          <summary className="cursor-pointer font-semibold text-rose-300">
+            {integrityReport.findings.length} integrity findings across {integrityReport.affectedRecordCount} affected records
+            {' · '}{integrityReport.totalProducts - integrityReport.auditedProductsCount} unaudited catalog entries
+          </summary>
+          <ul tabIndex={0} aria-label="Catalog integrity findings" className="mt-3 max-h-72 space-y-2 overflow-y-auto break-words text-xs text-slate-300">
+            {integrityReport.findings.map((finding, index) => (
+              <li key={index}>
+                <strong>{finding.record}</strong> · {finding.severity} · {finding.rule}. {finding.remediation}
+              </li>
             ))}
           </ul>
-        </div>
+        </details>
       )}
 
       {/* C5: Combined Filter Bar & Live Result Count */}
       <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           <div className="relative lg:col-span-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
+              aria-label="Search catalog by name, ID or alias"
               placeholder="Search model or alias..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-4 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
             />
           </div>
@@ -336,7 +416,7 @@ export const ProductsView: React.FC = () => {
           <select
             aria-label="Filter by Manufacturer"
             value={companyFilter}
-            onChange={(e) => setCompanyFilter(e.target.value)}
+            onChange={(e) => { setCompanyFilter(e.target.value); setPage(1); }}
             className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
           >
             <option value="ALL">All Manufacturers ({allCompanies.length})</option>
@@ -350,7 +430,7 @@ export const ProductsView: React.FC = () => {
           <select
             aria-label="Filter by Hardware Domain"
             value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
+            onChange={(e) => { setCategoryFilter(e.target.value); setPage(1); }}
             className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
           >
             <option value="ALL">All Hardware Domains ({categories.length})</option>
@@ -364,22 +444,22 @@ export const ProductsView: React.FC = () => {
           <select
             aria-label="Filter by Lifecycle Status"
             value={lifecycleFilter}
-            onChange={(e) => setLifecycleFilter(e.target.value as ProductLifecycleFilter)}
+            onChange={(e) => { setLifecycleFilter(e.target.value as ProductLifecycleFilter); setPage(1); }}
             className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
           >
             <option value="ALL">Lifecycle: All ({stats.total})</option>
             <option value="VERIFIED_ACTIVE">Verified Active ({stats.verifiedActive})</option>
             <option value="RELEASED">Released Only ({stats.released})</option>
             <option value="ANNOUNCED">Announced Only ({stats.announced})</option>
-            <option value="RUMORED_OR_UNVERIFIED">
-              Rumored / Leaks ({stats.rumoredOrUnverified})
+            <option value="RUMORED">
+              Rumored / Leaks ({integrityReport.rumoredCount})
             </option>
           </select>
 
           <select
             aria-label="Filter by Entry Type"
             value={entryTypeFilter}
-            onChange={(e) => setEntryTypeFilter(e.target.value)}
+            onChange={(e) => { setEntryTypeFilter(e.target.value); setPage(1); }}
             className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
           >
             <option value="ALL">Entry Type: All ({ensureFiniteCount(stats.total)})</option>
@@ -392,6 +472,11 @@ export const ProductsView: React.FC = () => {
             <option value="PRODUCT_FAMILY">
               Product Families ({ensureFiniteCount(stats.productFamilies)})
             </option>
+          </select>
+          <select aria-label="Sort catalog by product name" value={sort} onChange={event => { setSort(event.target.value); setPage(1); }}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200">
+            <option value="NAME_ASC">Name A–Z</option>
+            <option value="NAME_DESC">Name Z–A</option>
           </select>
         </div>
 
@@ -418,7 +503,7 @@ export const ProductsView: React.FC = () => {
       {filtered.length === 0 ? (
         <EmptyStateCard
           icon={<Smartphone className="w-6 h-6 text-slate-400" />}
-          title="No products match the selected filters"
+          title={isLoading ? "Checking stored catalog records" : "No products match the selected filters"}
           description="Try clearing your search query or adjusting the Manufacturer, Hardware Domain, Lifecycle, or Entry Type filters."
           action={
             <button
@@ -431,12 +516,16 @@ export const ProductsView: React.FC = () => {
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filtered.map((prod) => {
+          {visibleProducts.map((prod) => {
             const compName = getCompanyName(prod.companyId);
             const isHuawei = prod.companyId === 'comp-huawei';
             const isRumored = prod.lifecycle === 'RUMORED';
-            const grMarket =
-              prod.greekMarketAvailability || getProductMarketEvidence(prod.id);
+            const verification = productVerificationStatus(prod);
+            const findings = issuesByProduct.get(prod.id) || [];
+            const decisions = Array.isArray(prod.verificationRecords)
+              ? prod.verificationRecords.filter(record => isProductVerification(record, prod.id)) : [];
+            const staticMarket = getProductMarketEvidence(prod.id);
+            const grMarket = { status: verification.greekMarket, details: verification.greekMarket === staticMarket.status ? staticMarket.details : undefined };
 
             const q = searchQuery.trim().toLowerCase();
             const matchedAlias =
@@ -445,7 +534,7 @@ export const ProductsView: React.FC = () => {
                 : undefined;
 
             const isDetailsExpanded =
-              expandAll || Boolean(expandedCards[prod.id]) || Boolean(matchedAlias);
+              expandedCards[prod.id] ?? (expandAll || Boolean(matchedAlias));
 
             return (
               <div
@@ -565,7 +654,8 @@ export const ProductsView: React.FC = () => {
                 {/* Expandable Details Footer & Drawer */}
                 <div className="mt-3 pt-2.5 border-t border-slate-800/80">
                   <button
-                    onClick={() => toggleCardExpanded(prod.id)}
+                    onClick={() => setExpandedCards(previous => ({ ...previous, [prod.id]: !isDetailsExpanded }))}
+                    aria-expanded={isDetailsExpanded}
                     className="w-full flex items-center justify-between text-[11px] font-mono text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
                   >
                     <span className="flex items-center gap-1.5">
@@ -582,6 +672,11 @@ export const ProductsView: React.FC = () => {
                     )}
                   </button>
 
+                  <p className="mb-2 text-xs text-slate-300">
+                    {!prod.active ? 'Archived' : verification.verifiedActive ? 'Verified active' : verification.lifecycleVerified ? 'Lifecycle verified' : verification.audited ? 'Lifecycle unverified' : 'Unaudited'}
+                    {findings.some(finding => finding.rule.includes('ALIAS')) && ' · Ambiguous alias'}
+                    {findings.length > 0 && ' · ' + findings.length + ' integrity findings'}
+                  </p>
                   {isDetailsExpanded && (
                     <div className="mt-2.5 pt-2.5 border-t border-slate-800/70 space-y-2.5 text-xs">
                       {/* Evidence Summary & Official Source Link */}
@@ -590,14 +685,14 @@ export const ProductsView: React.FC = () => {
                           <span className="text-[10px] font-mono uppercase text-slate-400">
                             {prod.evidenceType?.replace(/_/g, ' ') || 'AUDIT RATIONALE'}
                           </span>
-                          {prod.evidenceUrl && (
+                          {isProductEvidenceUrl(prod.evidenceUrl) && (
                             <a
                               href={prod.evidenceUrl}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex items-center gap-1 text-[10px] font-mono text-indigo-400 hover:text-indigo-300 underline"
                             >
-                              <span>Official Source</span>
+                              <span>Catalog evidence source</span>
                               <ExternalLink className="w-2.5 h-2.5" />
                             </a>
                           )}
@@ -613,6 +708,28 @@ export const ProductsView: React.FC = () => {
                           </p>
                         )}
                       </div>
+
+                      {decisions.length > 0 && (
+                        <ul className="space-y-2 break-words text-xs text-slate-300" aria-label="Verification decisions">
+                          {decisions.map((record, index) => (
+                            <li key={record.id + index}>
+                              <strong>{record.claim.replaceAll('_', ' ')}</strong> · {record.scope} · {record.decision}
+                              {' · '}<time dateTime={record.verifiedAt}>{record.verifiedAt.slice(0, 10)}</time>
+                              <p>{record.source} · {record.provenance}</p>
+                              {record.lifecycleTransition && <p>Lifecycle set to {record.lifecycleTransition}</p>}
+                              {record.sourceUrl && <a href={record.sourceUrl} target="_blank" rel="noopener noreferrer" className="underline">Evidence source</a>}
+                              {!record.sourceUrl && <p>Source ID {record.sourceId}</p>}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {findings.length > 0 && (
+                        <ul className="space-y-2 text-xs text-amber-300" aria-label="Product integrity findings">
+                          {findings.map((finding, index) => <li key={index}>{finding.severity} · {finding.rule}. {finding.remediation}</li>)}
+                        </ul>
+                      )}
+
+                      {canManage && <CatalogVerificationForm productId={prod.id} reload={refreshData} />}
 
                       {/* Recognition Aliases */}
                       <div>
@@ -647,6 +764,7 @@ export const ProductsView: React.FC = () => {
           })}
         </div>
       )}
+      {filtered.length > pageSize && <PaginationBar page={visiblePage} totalPages={totalPages} totalItems={filtered.length} onPageChange={setPage} />}
     </AppPage>
   );
 };
