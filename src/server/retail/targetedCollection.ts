@@ -137,7 +137,7 @@ export async function collectTargetedRetailer(
       const offer = doc.data() as RetailOffer;
       run.totalAttempted++;
       if (offer.id !== doc.id || offer.retailerId !== RETAILER || !offer.retailerSku ||
-          offer.retailerSku.includes('/') || offer.retailerSku === 'unknown-sku' || !isPlaisioUrl(offer.url)) {
+          offer.sellerId || offer.retailerSku.includes('/') || offer.retailerSku === 'unknown-sku' || !isPlaisioUrl(offer.url)) {
         error = 'An existing offer has an invalid Plaisio identity or URL.';
         continue;
       }
@@ -206,7 +206,7 @@ export async function collectTargetedRetailer(
           current.status !== 'ACTIVE' || (revision && !currentSnapshot.updateTime?.isEqual(revision)) ||
           current.canonicalProductId !== offer.canonicalProductId || current.id !== offer.id || current.retailerSku !== offer.retailerSku || current.url !== offer.url ||
           (current.lastObservedAt || '') > at || (history && (history.retailerId !== RETAILER ||
-            history.offerId !== current.id || history.recordedAt > at)) || seen.has(historyRef.id)) {
+            history.offerId !== current.id || (history.canonicalProductId ?? null) !== (current.canonicalProductId ?? null) || history.recordedAt > at)) || seen.has(historyRef.id)) {
         rejected = true;
         continue;
       }
@@ -217,11 +217,12 @@ export async function collectTargetedRetailer(
         observationStatus: 'LIVE_VERIFIED', isLiveVerified: true, collectionRunId: run.id,
       } as const;
       tx.update(offerRef, {
-        ...price, currentPriceCents: live.priceCents, sourceVerifiedAt: at, lastSuccessfulFetchAt: at, lastObservedAt: at,
+        ...price, currentPriceCents: live.priceCents, vatTreatment: null, offerScope: null, sourceVerifiedAt: at, lastSuccessfulFetchAt: at, lastObservedAt: at,
       });
       tx.set(historyRef, cleanServerData({
         ...price, id: historyRef.id, offerId: current.id, retailerId: RETAILER, dateAthens: day,
-        canonicalProductId: current.canonicalProductId, priceCents: live.priceCents, recordedAt: at,
+        canonicalProductId: current.canonicalProductId,
+        priceCents: live.priceCents, recordedAt: at,
       } satisfies RetailPriceHistoryEntry));
       result.totalCollected++;
       if (!history) result.newObservations++;

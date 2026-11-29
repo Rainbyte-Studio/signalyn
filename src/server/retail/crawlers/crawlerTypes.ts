@@ -22,6 +22,15 @@ export interface CrawlOptions {
 }
 
 export interface ExtractedProductRecord {
+  ram?: string;
+  regionalEdition?: string;
+  hardwareRevision?: string;
+  bundle?: string;
+  condition?: string;
+  storage?: string;
+  color?: string;
+  vatTreatment?: 'VAT_INCLUDED' | 'VAT_EXCLUDED';
+  offerScope?: 'FIRST_PARTY' | 'MARKETPLACE';
   retailerId: RetailSourceId;
   retailerSku: string;
   sourceUrl: string;
@@ -36,6 +45,9 @@ export interface ExtractedProductRecord {
   stockStatus: StockStatus;
   imageUrl?: string;
   ean?: string;
+  mpn?: string;
+  sellerId?: string;
+  marketplace?: boolean;
   extractedAt: string;
   isLiveVerified: boolean;
   pageNumber: number;

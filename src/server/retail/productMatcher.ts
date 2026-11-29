@@ -14,9 +14,10 @@
  *    - UNMATCHED (< 0.50)
  */
 
-import { RetailProduct, MatchConfidenceLevel } from '../../types/retailPrice';
-import { normalizeBrand, isSameBrand, getCanonicalBrandDisplayName } from './brandNormalizer';
-import { normalizeProductTitleForMatching } from './productDeduplicationService';
+import { RetailProduct, MatchConfidenceLevel, RetailVariantAttributes } from '../../types/retailPrice';
+import { normalizeBrand, getCanonicalBrandDisplayName } from './brandNormalizer';
+import { extractColorAttribute, normalizeGtin, normalizeMpn, normalizeProductTitleForMatching } from './productDeduplicationService';
+export { normalizeGtin } from './productDeduplicationService';
 
 export interface MatchResult {
   productId?: string;
@@ -26,7 +27,9 @@ export interface MatchResult {
   conflictDetected?: boolean;
 }
 
-export interface CandidateOfferInput {
+export interface CandidateOfferInput extends RetailVariantAttributes {
+  category?: RetailProduct['category'];
+  connectivity?: RetailProduct['connectivity'];
   title: string;
   brand: string;
   ean?: string;
@@ -37,55 +40,85 @@ export interface CandidateOfferInput {
   url?: string;
 }
 
+/** Conflicts block both automatic and manual identity decisions. Unknowns require human review. */
+export function inspectRetailVariant(offer: CandidateOfferInput, product: RetailProduct) {
+  const label = (value?: string | null) => value?.normalize('NFKC').trim().toLowerCase() || undefined;
+  const compact = (value?: string | null) => label(value)?.replace(/\s+/g, '');
+  const model = (value?: string) => value && normalizeProductTitleForMatching(value);
+  const connectivity = (title: string) => {
+    if (/\bgps\s*\+\s*cellular\b/i.test(title)) return 'gps+cellular';
+    if (/\b5g\b/i.test(title)) return '5g';
+    if (/\b(?:4g|lte)\b/i.test(title)) return '4g';
+    if (/\b(?:wifi|wi-fi)\b/i.test(title)) return 'wi-fi';
+    return undefined;
+  };
+  const values: Array<[string, string | undefined, string | undefined]> = [
+    ['category', offer.category, product.category],
+    ['model', model(offer.model), model(product.modelFamily)],
+    ['capacity', compact(offer.storage ?? extractStorage(offer.title)), compact(product.storage ?? extractStorage(product.name))],
+    ['RAM', compact(offer.ram ?? extractRam(offer.title)), compact(product.ram ?? extractRam(product.name))],
+    ['color', label(offer.color ?? extractColorAttribute(offer.title)), label(product.color ?? extractColorAttribute(product.name))],
+    ['connectivity', label(offer.connectivity) ?? connectivity(offer.title), label(product.connectivity) ?? connectivity(product.name)],
+    ['regional edition', label(offer.regionalEdition), label(product.regionalEdition)],
+    ['hardware revision', label(offer.hardwareRevision), label(product.hardwareRevision)],
+    ['bundle', label(offer.bundle), label(product.bundle)],
+    ['condition', label(offer.condition), label(product.condition)],
+  ];
+  const conflicts: string[] = [], unknown: string[] = [];
+  const observedGtin = normalizeGtin(offer.ean), expectedGtin = normalizeGtin(product.ean);
+  if (observedGtin && expectedGtin && observedGtin !== expectedGtin) conflicts.push('GTIN');
+  const observedMpn = normalizeMpn(offer.mpn), expectedMpn = normalizeMpn(product.mpn);
+  if (observedMpn && expectedMpn && observedMpn !== expectedMpn) conflicts.push('MPN');
+  const brand = normalizeBrand(offer.brand).id;
+  if (brand === 'unknown') unknown.push('manufacturer');
+  else if (brand !== normalizeBrand(product.brand).id) conflicts.push('manufacturer');
+  for (const [field, observed, expected] of values) {
+    if (observed && expected && observed !== expected) conflicts.push(field);
+    else if (!observed || !expected) unknown.push(field);
+  }
+  const explicitStorage = compact(offer.storage);
+  const titleStorage = compact(extractStorage(offer.title));
+  if (explicitStorage && titleStorage && explicitStorage !== titleStorage) conflicts.push('capacity evidence');
+  return { conflicts, unknown };
+}
+
 export function matchOfferToCatalog(
   offer: CandidateOfferInput,
   catalog: RetailProduct[]
 ): MatchResult {
-  // 1. EAN / GTIN Match Check
-  if (offer.ean) {
-    const cleanEan = offer.ean.replace(/[^0-9]/g, '');
-    if (cleanEan.length >= 8) {
-      const eanMatch = catalog.find((p) => p.ean && p.ean.replace(/[^0-9]/g, '') === cleanEan);
-      if (eanMatch) {
-        return {
-          productId: eanMatch.id,
-          confidence: 'EXACT',
-          confidenceScore: 1.0,
-          reasons: [`Direct EAN/GTIN barcode match: ${offer.ean}`],
-        };
-      }
-    }
-  }
-
-  // 2. MPN Match Check
-  if (offer.mpn) {
-    const cleanMpn = offer.mpn.trim().toLowerCase();
-    const mpnMatch = catalog.find((p) => p.mpn && p.mpn.trim().toLowerCase() === cleanMpn);
-    if (mpnMatch) {
-      return {
-        productId: mpnMatch.id,
-        confidence: 'EXACT',
-        confidenceScore: 1.0,
-        reasons: [`Direct Manufacturer Part Number match: ${offer.mpn}`],
-      };
-    }
+  const gtin = normalizeGtin(offer.ean);
+  const manufacturer = normalizeBrand(offer.brand).id;
+  const mpn = normalizeMpn(offer.mpn);
+  const exactCandidates = catalog.filter(product =>
+    (gtin !== undefined && normalizeGtin(product.ean) === gtin) ||
+    (mpn !== undefined && manufacturer !== 'unknown' &&
+      manufacturer === normalizeBrand(product.brand).id && normalizeMpn(product.mpn) === mpn)
+  );
+  if (exactCandidates.length > 1) {
+    return { confidence: 'NEEDS_REVIEW', confidenceScore: 0.8,
+      reasons: ['Identifiers point to multiple catalog variants.'], conflictDetected: true };
   }
 
   // 3. Multi-Attribute Scoring
   let bestProduct: RetailProduct | null = null;
   let highestScore = 0;
   let bestReasons: string[] = [];
+  let tied = false;
+  let compatible = 0;
 
   const offerBrandNorm = normalizeBrand(offer.brand || extractBrand(offer.title)).id;
   const offerTitleNorm = offer.title.toLowerCase();
   const offerTitleNormalized = normalizeProductTitleForMatching(offer.title);
 
-  for (const product of catalog) {
+  for (const product of exactCandidates.length ? exactCandidates : catalog) {
     const reasons: string[] = [];
+    const evidence = inspectRetailVariant(offer, product);
+    if (evidence.conflicts.length) continue;
     const prodBrandNorm = normalizeBrand(product.brand).id;
 
     // Brand Check: Must match canonical brand ID or title must contain canonical brand name
-    if (offerBrandNorm !== prodBrandNorm && !offerTitleNorm.includes(prodBrandNorm)) {
+    if ((manufacturer !== 'unknown' && manufacturer !== prodBrandNorm) ||
+        (offerBrandNorm !== prodBrandNorm && !offerTitleNormalized.split(/\s+/).includes(prodBrandNorm))) {
       continue; // Completely different brand
     }
     reasons.push(`Brand matched: ${getCanonicalBrandDisplayName(product.brand)}`);
@@ -93,12 +126,13 @@ export function matchOfferToCatalog(
     // Strict Model Family Check
     const prodTitleNormalized = normalizeProductTitleForMatching(product.name);
     const modelFamilyNorm = normalizeProductTitleForMatching(product.modelFamily);
-    const modelTokens = modelFamilyNorm.split(/\s+/).filter((t) => t.length > 1 && !['smartphone', 'smartphones', 'smartwatch', 'tablet', 'tablets', 'bluetooth'].includes(t));
-    const hasAllModelTokens = modelTokens.every((token) => offerTitleNormalized.includes(token));
+    const modelTokens = modelFamilyNorm.split(/\s+/).filter((t) => (t.length > 1 || /^\d$/.test(t)) && !['smartphone', 'smartphones', 'smartwatch', 'tablet', 'tablets', 'bluetooth'].includes(t));
+    const titleTokens = new Set(offerTitleNormalized.split(/\s+/));
+    const hasAllModelTokens = modelTokens.length > 0 && modelTokens.every(token => titleTokens.has(token));
 
     if (!hasAllModelTokens) {
       // Check if candidate model string matches
-      if (!offer.model || !normalizeProductTitleForMatching(offer.model).includes(modelFamilyNorm)) {
+      if (!offer.model || normalizeProductTitleForMatching(offer.model) !== modelFamilyNorm) {
         continue; // Model family does not match
       }
     }
@@ -191,7 +225,10 @@ export function matchOfferToCatalog(
       if ((product.connectivity === '5G' || product.connectivity === '4G') && isOfferWifiOnly) {
         continue; // Conflict: 5G/4G model cannot match Wi-Fi only offer
       }
-      connectivityScore = 0.15;
+      const generation = offer.title.match(/\b([45])g\b/i)?.[1];
+      if (generation && /^[45]G$/.test(product.connectivity) && product.connectivity !== generation + 'G') continue;
+      if (product.connectivity === 'GPS' && isOfferCellular) continue;
+      connectivityScore = isOfferCellular || isOfferWifiOnly ? 0.15 : 0;
       reasons.push(`Connectivity compatible: ${product.connectivity}`);
     }
 
@@ -199,11 +236,15 @@ export function matchOfferToCatalog(
     let colorScore = 0.1;
     if (product.color) {
       const prodColorNorm = product.color.toLowerCase();
-      if (offerTitleNorm.includes(prodColorNorm)) {
+      const observedColor = offer.color || extractColorAttribute(offer.title);
+      const catalogColor = extractColorAttribute(product.color) ?? product.color;
+      if (observedColor && observedColor.toLowerCase() !== catalogColor.toLowerCase() &&
+          observedColor.toLowerCase() !== prodColorNorm) continue;
+      if (observedColor || offerTitleNorm.includes(prodColorNorm)) {
         colorScore = 0.15;
         reasons.push(`Color matched: ${product.color}`);
       } else {
-        colorScore = 0.05; // Non-fatal if color isn't mentioned
+        colorScore = 0; // Missing color does not provide matching evidence.
       }
     }
 
@@ -211,13 +252,31 @@ export function matchOfferToCatalog(
     const baseScore = 0.45;
     const totalScore = Math.min(1.0, baseScore + storageScore + connectivityScore + colorScore);
 
+    compatible++;
+    if (totalScore === highestScore) tied = true;
     if (totalScore > highestScore) {
+      tied = false;
       highestScore = totalScore;
       bestProduct = product;
       bestReasons = reasons;
     }
   }
 
+  if (exactCandidates.length) {
+    if (!bestProduct || (gtin && normalizeGtin(bestProduct.ean) && gtin !== normalizeGtin(bestProduct.ean)) ||
+        (mpn && normalizeMpn(bestProduct.mpn) && mpn !== normalizeMpn(bestProduct.mpn))) {
+      return { confidence: 'NEEDS_REVIEW', confidenceScore: 0.8,
+        reasons: ['Identifier conflicts with catalog variant evidence.'], conflictDetected: true };
+    }
+    const { unknown } = inspectRetailVariant(offer, bestProduct);
+    if (unknown.length) return { productId: bestProduct.id, confidence: 'NEEDS_REVIEW', confidenceScore: 0.8,
+      reasons: ['Missing variant evidence: ' + unknown.join(', ')] };
+    return { productId: bestProduct.id, confidence: 'EXACT', confidenceScore: 1, reasons: bestReasons };
+  }
+  if (tied) {
+    return { confidence: 'NEEDS_REVIEW', confidenceScore: highestScore,
+      reasons: ['Multiple variants have the same match score.'] };
+  }
   if (!bestProduct || highestScore < 0.50) {
     return {
       confidence: 'UNMATCHED',
@@ -226,7 +285,7 @@ export function matchOfferToCatalog(
     };
   }
 
-  if (highestScore >= 0.85) {
+  if (highestScore >= 0.85 && compatible === 1 && !inspectRetailVariant(offer, bestProduct).unknown.length) {
     return {
       productId: bestProduct.id,
       confidence: 'HIGH_CONFIDENCE',

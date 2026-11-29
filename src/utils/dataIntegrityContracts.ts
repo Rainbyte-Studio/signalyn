@@ -35,6 +35,32 @@ export function getRetailObservationFreshness(
   return referenceTimeMs - observedAt <= STALE_24H_THRESHOLD_MS ? 'CURRENT' : 'STALE';
 }
 
+/** Current live offer is eligible for a cross-retailer price comparison. */
+export function isComparableRetailHistory(entry: RetailPriceHistoryEntry): boolean {
+  return entry.isLiveVerified === true && entry.priceSourceType === 'LIVE_SCRAPED' &&
+    entry.observationStatus === 'LIVE_VERIFIED' && entry.currency === 'EUR' && entry.isAvailable &&
+    entry.comparisonScope === 'FIRST_PARTY_NEW_STANDALONE_VAT_INCLUDED' && !!entry.offerId;
+}
+
+export function retailDateDaysEarlier(date: string, days: number): string | undefined {
+  const midnight = Date.parse(date + 'T00:00:00Z');
+  return Number.isFinite(midnight) ? new Date(midnight - days * 86400000).toISOString().slice(0, 10) : undefined;
+}
+
+export function hasComparableRetailScope(offer: RetailOffer): boolean {
+  return offer.currency === 'EUR' && offer.vatTreatment === 'VAT_INCLUDED' &&
+    offer.offerScope === 'FIRST_PARTY' && !offer.sellerId && offer.condition === 'NEW' && offer.bundle === 'STANDALONE';
+}
+
+export function isComparableRetailOffer(offer: RetailOffer, now = Date.now()): boolean {
+  const timestamp = offer.lastSuccessfulFetchAt || offer.sourceVerifiedAt || offer.lastObservedAt;
+  return hasComparableRetailScope(offer) && !!offer.canonicalProductId && offer.isLiveVerified === true && offer.priceSourceType === 'LIVE_SCRAPED' &&
+    offer.observationStatus === 'LIVE_VERIFIED' && offer.status === 'ACTIVE' && offer.isAvailable &&
+    (offer.matchConfidence === 'EXACT' || offer.matchConfidence === 'HIGH_CONFIDENCE') &&
+    getRetailObservationFreshness(timestamp, now) === 'CURRENT' &&
+    Number.isSafeInteger(offer.currentPriceCents) && (offer.currentPriceCents ?? 0) > 0;
+}
+
 /**
  * Ensures a numeric counter is always a finite non-negative integer (never NaN or undefined).
  */
@@ -456,10 +482,10 @@ export function evaluateProductPriceComparisonSemantics(params: {
       h.priceCents > 0
   );
   const liveHistory = prodHistory
-    .filter((h) => h.isLiveVerified === true && h.observationStatus === 'LIVE_VERIFIED')
+    .filter(isComparableRetailHistory)
     .sort((a, b) => a.dateAthens.localeCompare(b.dateAthens));
   const pilotHistory = prodHistory
-    .filter((h) => !h.isLiveVerified || h.priceSourceType === 'SEEDED_PILOT')
+    .filter((h) => h.isLiveVerified === false && h.priceSourceType === 'SEEDED_PILOT')
     .sort((a, b) => a.dateAthens.localeCompare(b.dateAthens));
 
   // Resolve latest live timestamp & date
@@ -521,7 +547,8 @@ export function evaluateProductPriceComparisonSemantics(params: {
   if (historyEntries !== undefined) {
     const byOffer = new Map<string, RetailPriceHistoryEntry[]>();
     for (const h of liveHistory) {
-      const key = h.offerId || h.retailerId;
+      if (!h.offerId) continue;
+      const key = h.offerId;
       const arr = byOffer.get(key) || [];
       arr.push(h);
       byOffer.set(key, arr);
@@ -533,17 +560,18 @@ export function evaluateProductPriceComparisonSemantics(params: {
         byDate.set(e.dateAthens, e);
       }
       const sortedDates = Array.from(byDate.keys()).sort();
-      if (sortedDates.length >= 2) {
-        const latestEntry = byDate.get(sortedDates[sortedDates.length - 1])!;
-        const priorEntry = byDate.get(sortedDates[sortedDates.length - 2])!;
-        const diff = latestEntry.priceCents - priorEntry.priceCents;
-        if (liveDelta24hCents === null || Math.abs(diff) > Math.abs(liveDelta24hCents)) {
-          liveDelta24hCents = diff;
-        }
-        const firstEntry = byDate.get(sortedDates[0])!;
-        liveDelta7dCents = latestEntry.priceCents - priorEntry.priceCents;
-        liveDelta30dCents = latestEntry.priceCents - firstEntry.priceCents;
+      const latestEntry = byDate.get(sortedDates.at(-1) ?? '');
+      if (!latestEntry || getRetailObservationFreshness(latestEntry.recordedAt, referenceTimeMs) !== 'CURRENT') continue;
+      const delta = (days: number) => {
+        const earlier = byDate.get(retailDateDaysEarlier(latestEntry.dateAthens, days) ?? '');
+        return earlier ? latestEntry.priceCents - earlier.priceCents : null;
+      };
+      const diff = delta(1);
+      if (diff !== null && (liveDelta24hCents === null || Math.abs(diff) > Math.abs(liveDelta24hCents))) {
+        liveDelta24hCents = diff;
       }
+      liveDelta7dCents ??= delta(7);
+      liveDelta30dCents ??= delta(30);
     }
   } else if (hasLiveOffer) {
     if (item.livePriceDelta24hCents !== undefined) {
@@ -1056,7 +1084,7 @@ export function resolveRetailerOperationalStatus(params: {
     source?.status === 'REQUIRES_AUTHORIZATION' ||
     source?.readinessState === 'ACCESS_BLOCKED' ||
     coverage?.connectivityStatus === 'ACCESS_BLOCKED' ||
-    lastHttpStatus === 403 ||
+    lastHttpStatus === 401 || lastHttpStatus === 403 ||
     (blockedCategoriesCount > 0 && validCategoriesCount === 0 && liveOffersCount === 0);
 
   const connectivityDimension: RetailerConnectivityDimension = explicitlyBlocked
@@ -1081,7 +1109,7 @@ export function resolveRetailerOperationalStatus(params: {
   const hasHistoricalLiveInventory = liveOffersCount > 0;
 
   // Case 0: Explicitly disabled in configuration and no live offers
-  if (!configuredEnabled && liveOffersCount === 0) {
+  if (!configuredEnabled) {
     const httpBadgeLabel = 'Disabled';
     const statusHeadline = 'Configured Disabled — Collection Paused';
     const matrixColumnBadgeLabel = '(Disabled)';
@@ -1096,7 +1124,7 @@ export function resolveRetailerOperationalStatus(params: {
       freshnessDimension,
       observationAgeHours,
       freshnessThresholdHours,
-      hasHistoricalLiveInventory: false,
+      hasHistoricalLiveInventory,
       isCurrentlyLiveActive: false,
       operationalState: 'CONFIGURED_DISABLED',
       state: 'UNVERIFIED',
@@ -1125,8 +1153,8 @@ export function resolveRetailerOperationalStatus(params: {
   }
 
   // Case 1: Live offers exist in inventory (> 0) — evaluate Freshness (CURRENT vs STALE vs UNKNOWN)
-  if (liveOffersCount > 0) {
-    if (freshnessDimension === 'CURRENT') {
+  if (liveOffersCount > 0 && !explicitlyBlocked) {
+    if (freshnessDimension === 'CURRENT' && connectivityDimension === 'REACHABLE') {
       const httpBadgeLabel = 'HTTP 200 OK';
       const statusHeadline = 'Operational — Live extraction active';
       const matrixColumnBadgeLabel = `(Live • ${liveOffersCount})`;

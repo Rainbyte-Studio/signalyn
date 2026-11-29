@@ -47,6 +47,7 @@ import {
   classifyRetailerHistoricalNotes,
   evaluateProductPriceComparisonSemantics,
   getRetailObservationFreshness,
+  isComparableRetailOffer,
   ResolvedRetailerOperationalStatus,
 } from '../../utils/dataIntegrityContracts';
 
@@ -225,7 +226,7 @@ export const RetailPricesView: React.FC = () => {
       if (requestId !== retailReadId.current) return;
       const resolvedStats = (dashData?.stats || dashData || null) as RetailDashboardStats | null;
       setStats(resolvedStats);
-      setLatestRun(dashData?.latestRun || resolvedStats?.lastSuccessfulRun || null);
+      setLatestRun(resolvedStats?.latestRun || dashData?.latestRun || null);
       setProducts(prodData.products || []);
       setSources(srcData.sources || []);
       setReviews(revData.reviews || []);
@@ -270,19 +271,31 @@ export const RetailPricesView: React.FC = () => {
     }
   };
 
-  const handleResolveReview = async (reviewId: string, resolution: 'APPROVED' | 'REJECTED') => {
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
+  const [savingReview, setSavingReview] = useState<string | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<Record<string, string>>({});
+  const handleResolveReview = async (reviewId: string, action: 'APPROVED' | 'REJECTED' | 'MANUALLY_LINKED') => {
+    if (savingReview) return;
+    setSavingReview(reviewId);
+    setReviewNotice(null);
+    setError(null);
     try {
       const headers = await getAuthorizedApiHeaders(true);
-      const res = await fetch(`/api/retail/reviews/${reviewId}/resolve`, {
+      const res = await fetch(`/api/retail/reviews/${encodeURIComponent(reviewId)}/resolve`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ resolution }),
+        body: JSON.stringify({ action, targetProductId: action === 'MANUALLY_LINKED' ? reviewTarget[reviewId] : undefined }),
       });
-      if (res.ok) {
-        await fetchRetailData();
+      if (!res.ok) {
+        const response = await res.json().catch(() => null);
+        throw new Error(response?.error || 'The review could not be saved.');
       }
+      await fetchRetailData();
+      setReviewNotice('Match decision saved.');
     } catch (err) {
-      console.error('Failed to resolve review:', err);
+      setError(err instanceof Error ? err.message : 'The review could not be saved.');
+    } finally {
+      setSavingReview(null);
     }
   };
 
@@ -312,24 +325,16 @@ export const RetailPricesView: React.FC = () => {
 
   // Compute cross-retailer price spread (difference between highest and lowest active price for this product)
   const getProductPriceSpreadCents = (item: RetailProductViewItem): number | null => {
-    const relevantOffers = item.offers.filter((o) => {
-      if (!o.currentPriceCents || o.currentPriceCents <= 0) return false;
-      if (provenanceFilter === 'LIVE_ONLY') {
-        return o.isLiveVerified === true && o.observationStatus === 'LIVE_VERIFIED';
-      }
-      if (provenanceFilter === 'PILOT_ONLY') {
-        return o.priceSourceType === 'SEEDED_PILOT';
-      }
-      return true;
-    });
-
-    if (relevantOffers.length < 2) {
-      return null;
+    if (provenanceFilter === 'PILOT_ONLY') return null;
+    const retailerMinimums = new Map<string, number>();
+    for (const offer of item.offers) {
+      if (!isComparableRetailOffer(offer) || offer.currentPriceCents === null) continue;
+      const current = retailerMinimums.get(offer.retailerId) ?? Infinity;
+      retailerMinimums.set(offer.retailerId, Math.min(current, offer.currentPriceCents));
     }
-    const prices = relevantOffers.map((o) => o.currentPriceCents as number);
-    const minP = Math.min(...prices);
-    const maxP = Math.max(...prices);
-    return maxP - minP;
+    if (retailerMinimums.size < 2) return null;
+    const prices = [...retailerMinimums.values()];
+    return Math.max(...prices) - Math.min(...prices);
   };
 
   // Authoritative reconciliation counts for consistent display across KPIs and filter tabs
@@ -588,6 +593,8 @@ export const RetailPricesView: React.FC = () => {
           </button>
         </div>
       )}
+
+      {reviewNotice && <p role="status" className="text-sm text-emerald-400">{reviewNotice}</p>}
 
       {/* Sub-View Routing */}
       {error && !stats && subView === 'MATRIX' ? null : subView === 'SOURCES' || (subView === 'DIAGNOSTICS' && canManage) ? (
@@ -1383,6 +1390,7 @@ export const RetailPricesView: React.FC = () => {
                                   }`}
                                 >
                                   {observationLabel}
+                                  {offer.sellerId && <span className="ml-1 break-all">Seller {offer.sellerId}</span>}
                                 </span>
                                 <a
                                   href={offer.url}
@@ -1611,7 +1619,7 @@ export const RetailPricesView: React.FC = () => {
               <div className="p-4 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400 font-mono flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>
-                  All active retailer offers have verified canonical product mappings. No ambiguous listings require manual review.
+                  No pending match reviews.
                 </span>
               </div>
             ) : (
@@ -1650,6 +1658,7 @@ export const RetailPricesView: React.FC = () => {
                             </span>
                             <div className="text-sm font-bold text-white flex items-center gap-2 flex-wrap">
                               <span>{rev.sourceTitle}</span>
+                              <a className="text-xs underline" href={`/api/retail/offer-history/${encodeURIComponent(rev.offerId)}`}>Offer history</a>
                               {rev.sourceUrl && (
                                 <a
                                   href={rev.sourceUrl}
@@ -1666,11 +1675,32 @@ export const RetailPricesView: React.FC = () => {
                         </div>
 
                         {/* Admin Actions */}
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2">
                           {canManage ? (
                             <>
+                              <label className="text-xs">
+                                Retail variant
+                                <select
+                                  className="block max-w-48 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs"
+                                  value={reviewTarget[rev.id] || ''}
+                                  onChange={event => {
+                                    const id = event.target.value;
+                                    setReviewTarget(previous => ({ ...previous, [rev.id]: id }));
+                                  }}
+                                >
+                                  <option value="">Select retail variant</option>
+                                  {products.filter(item => matchesCanonicalRetailBrand(item.product.brand, rev.sourceBrand))
+                                    .map(item => <option key={item.product.id} value={item.product.id}>{item.product.name}</option>)}
+                                </select>
+                              </label>
+                              <button type="button" className="text-xs underline disabled:opacity-50"
+                                disabled={!!savingReview || !reviewTarget[rev.id]}
+                                onClick={() => handleResolveReview(rev.id, 'MANUALLY_LINKED')}>
+                                Link variant
+                              </button>
                               <button
                                 onClick={() => handleResolveReview(rev.id, 'APPROVED')}
+                                disabled={!!savingReview || !rev.candidateProductId}
                                 className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1678,6 +1708,7 @@ export const RetailPricesView: React.FC = () => {
                               </button>
                               <button
                                 onClick={() => handleResolveReview(rev.id, 'REJECTED')}
+                                disabled={!!savingReview}
                                 className="px-3 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
