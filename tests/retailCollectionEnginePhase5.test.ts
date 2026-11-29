@@ -202,3 +202,128 @@ test('emulator stops transient retries at the configured checkpoint limit', { sk
     assert.equal((await db.collection('retailSources').doc(source.id).get()).get('lastCommittedObservationAt'), undefined);
   } finally { await db.terminate(); }
 });
+
+test('durable crawler slices a full page, then advances to a validated next page', async t => {
+  const { CategoryCrawler } = await import('../src/server/retail/crawlers/categoryCrawler');
+  const parse = { extractFromHtml: () => ({ products: Array.from({ length: 53 }, (_, i) => ({
+    retailerSku: String(i).padStart(3, '0'),
+  })), hasNextPage: true, nextPageUrl: '/phones?page=2' }) };
+  t.mock.method(CategoryCrawler as unknown as { getAdapter: () => unknown }, 'getAdapter', () => parse);
+  const startUrl = 'https://example.invalid/phones';
+  const opts = { simulatedPages: { 1: '<html></html>' }, signal: new AbortController().signal, maxPages: 1, maxProducts: 50, requestDelaySeconds: 1, timeoutSeconds: 3, strategy: 'STATIC_FETCH' as const };
+  const first = await CategoryCrawler.crawlCategory(source.id, 'SMARTPHONES', startUrl, opts);
+  assert.equal(first.products.length, 50);
+  assert.equal(first.nextCursor?.offset, 50);
+  const second = await CategoryCrawler.crawlCategory(source.id, 'SMARTPHONES', startUrl, { ...opts, cursor: first.nextCursor });
+  assert.deepEqual(second.products.map(item => item.retailerSku), ['050', '051', '052']);
+  assert.deepEqual(second.nextCursor, { url: 'https://example.invalid/phones?page=2', page: 2, offset: 0 });
+  parse.extractFromHtml = () => ({ products: [{ retailerSku: '050' }], hasNextPage: true, nextPageUrl: '/phones?page=2' });
+  assert.equal((await CategoryCrawler.crawlCategory(source.id, 'SMARTPHONES', startUrl, { ...opts, cursor: first.nextCursor })).failureClass, 'SCHEMA_MISMATCH');
+  parse.extractFromHtml = () => ({ products: [], hasNextPage: false, nextPageUrl: '' });
+  const empty = await CategoryCrawler.crawlCategory(source.id, 'SMARTPHONES', startUrl, { ...opts, simulatedPages: {
+    1: '<script type="application/ld+json">{"@type":"ItemList","itemListElement":[]}</script>',
+  } });
+  assert.equal(empty.status, 'COMPLETED');
+  assert.equal((await CategoryCrawler.crawlCategory(source.id, 'SMARTPHONES', startUrl, opts)).failureClass, 'SCHEMA_MISMATCH');
+});
+
+test('emulator persists pagination progress, and reports unfinished coverage at the configured cap', { skip: !host }, async () => {
+  const db = connect();
+  try {
+    await db.collection('retailSources').doc(source.id).set(source);
+    const firstCursor = { url: 'https://example.invalid/phones?page=2', page: 2, offset: 0 };
+    const deps = { db, source: async () => source };
+    const job = await createDiscoveryJob(source.id, { categories: ['SMARTPHONES'], maxPages: 2 }, deps);
+    const first = await executeDiscoveryJobStep(job.id, { ...deps, crawl: async () => summary('COMPLETED', { nextCursor: firstCursor }) });
+    assert.equal(first.status, 'QUEUED');
+    assert.equal(first.execution?.checkpoint, 0);
+    assert.deepEqual(first.execution?.cursor, firstCursor);
+    await db.collection('retailDiscoveryJobs').doc(job.id).update({ 'execution.nextRequestAt': 1 });
+    const capped = await advanceQueuedRetailDiscovery([source.id], { ...deps, crawl: async (_id, _cat, _url, opts) => {
+      assert.deepEqual(opts.cursor, firstCursor);
+      return summary('COMPLETED', { nextCursor: { ...firstCursor, page: 3 } });
+    } });
+    assert.equal(capped?.execution?.errorClass, 'PAGINATION_LIMIT');
+    assert.notEqual(capped?.status, 'COMPLETED');
+  } finally { await db.terminate(); }
+});
+
+test('emulator resumes an expired all-source run without repeating committed offers', { skip: !host }, async () => {
+  const db = connect();
+  const old = 'run-interrupted';
+  const completeId = 'plaisio-gr__done', pendingId = 'plaisio-gr__pending';
+  const makeOffer = (id: string): RetailOffer => ({
+    id, retailerId: source.id, retailerName: source.name, retailerSku: id.split('__')[1], title: 'Fixture',
+    brand: 'Fixture', url: 'https://example.invalid/item', canonicalProductId: 'retail-fixture',
+    matchConfidence: 'EXACT', priceSourceType: 'LIVE_SCRAPED', observationStatus: 'LIVE_VERIFIED',
+    isLiveVerified: true, currentPriceCents: 200, lastObservedAt: '2026-10-26T10:00:00Z', status: 'ACTIVE',
+    currency: 'EUR', isAvailable: true, stockStatus: 'IN_STOCK', extractedAt: '2026-10-26T10:00:00Z',
+  });
+  const offers = [makeOffer(completeId), makeOffer(pendingId)];
+  const calls: string[] = [];
+  const fixture = { db, sources: [source], offers, fetchOffer: async (id: RetailOffer['retailerId'], offer: RetailOffer) => {
+    calls.push(offer.id);
+    return { retailerId: id, status: 'ACTIVE' as const, success: true, offers: [{ ...offer, priceCents: 185 }] };
+  } };
+  try {
+    await db.collection('retailSources').doc(source.id).set(source);
+    await Promise.all(offers.map(offer => db.collection('retailOffers').doc(offer.id).set(offer)));
+    await db.collection('retailCollectionRuns').doc(old).set({
+      scope: 'ALL_SOURCES_PRICE_REFRESH', status: 'RUNNING', id: old,
+      startedAt: '2026-10-26T10:00:00Z', refreshOfferIds: [completeId, pendingId], finishedOfferIds: [completeId], totalCollected: 1,
+    });
+    await db.collection('retailCollectionLocks').doc('plaisio-gr').set({ kind: 'refresh', runId: old, expiresAt: 1 });
+    const resumed = await executeRetailCollection('MANUAL', fixture, old);
+    assert.deepEqual(calls, [pendingId]);
+    assert.deepEqual(resumed.finishedOfferIds, [pendingId]);
+    const original = await db.collection('retailCollectionRuns').doc(old).get();
+    assert.equal(original.get('status'), 'TIMED_OUT');
+    assert.equal(original.get('continuedBy'), resumed.id);
+    assert.equal(original.get('totalCollected'), 1);
+    await assert.rejects(executeRetailCollection('MANUAL', fixture, old), /no available continuation/i);
+  } finally { await db.terminate(); }
+});
+
+test('pilot seed builds idempotent, historical non-live fixtures with persistence explicitly disabled', async () => {
+  const { seedPilotCatalog, getMemOffers, getMemPriceHistory } = await import('../src/server/retail/retailPipelineService');
+  const initial = await seedPilotCatalog(true, { inMemoryOnly: true });
+  const replay = await seedPilotCatalog(true, { inMemoryOnly: true });
+  assert.deepEqual(initial, replay);
+  assert.ok(initial.offersCount > 0 && initial.historyCount > 0);
+  for (const offer of getMemOffers().values()) {
+    assert.equal(offer.priceSourceType, 'SEEDED_PILOT');
+    assert.equal(offer.isLiveVerified, false);
+  }
+  for (const history of getMemPriceHistory().values()) {
+    assert.equal(history.isLiveVerified, false);
+    assert.match(history.dateAthens, /^2025-/);
+  }
+});
+
+test('retail automation accepts only verified scheduler OIDC, even when an admin key is configured', async () => {
+  const { requireRetailSchedulerAuth, setCustomTokenVerifierForTesting } = await import('../src/server/schedulerAuth');
+  const names = ['SCHEDULER_SERVICE_ACCOUNT_EMAIL', 'SCHEDULER_TARGET_AUDIENCE', 'ANALYSIS_ADMIN_KEY'] as const;
+  const saved = names.map(name => process.env[name]);
+  process.env.SCHEDULER_SERVICE_ACCOUNT_EMAIL = 'fixture-scheduler@example.invalid';
+  process.env.SCHEDULER_TARGET_AUDIENCE = 'https://example.invalid/scheduler';
+  process.env.ANALYSIS_ADMIN_KEY = 'fixture-admin-key';
+  setCustomTokenVerifierForTesting(async (token, audience) => ({
+    sub: 'fixture-scheduler', iss: 'https://accounts.google.com', aud: audience,
+    email: token === 'valid-oidc' ? 'fixture-scheduler@example.invalid' : 'other-account@example.invalid',
+    email_verified: true, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 60,
+  }));
+  try {
+    for (const [authorization, expected] of [[undefined, 401], ['Bearer fixture-admin-key', 403], ['Bearer valid-oidc', 200]] as const) {
+      let status = 200;
+      let authorized = false;
+      const response = { status(value: number) { status = value; return this; }, json() {} };
+      await requireRetailSchedulerAuth({ headers: { authorization } } as import('express').Request,
+        response as unknown as import('express').Response, () => { authorized = true; });
+      assert.equal(status, expected);
+      assert.equal(authorized, expected === 200);
+    }
+  } finally {
+    setCustomTokenVerifierForTesting(null);
+    names.forEach((name, i) => { if (saved[i] === undefined) delete process.env[name]; else process.env[name] = saved[i]; });
+  }
+});

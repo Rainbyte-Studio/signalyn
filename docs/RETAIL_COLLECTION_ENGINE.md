@@ -85,3 +85,85 @@ strategic cross-instance cache, and five-attempt shared strategic identity
 revision. Retail workers do not acquire that revision document. No Firestore
 Rules or indexes are changed by Phase 5. Production source authorization,
 merchant provider integration, and realistic throughput remain unverified.
+
+## Phase 5.1 acceptance
+
+### Bounded pagination and refresh continuation
+
+The durable crawler fetches one page per invocation. It persists a same-origin
+URL and page number, or an offset and fingerprint for a listing larger than the
+offer slice. An unchanged listing resumes from that offset. A changed listing
+or invalid pagination fails the checkpoint without skipping forward. The
+configured page ceiling is capped at ten, with at most 20 work units per
+category. Hitting a ceiling with data outstanding records PAGINATION_LIMIT and
+never reports category completion. Source spacing also applies between
+continuations of the same category. The 35-second lease leaves a two-second
+margin after the cancellable work deadline.
+
+An all-source refresh records its bounded plan of at most five offers per
+retailer in the existing collection run. Committed offer IDs are recorded in
+the same transaction as the price. The existing admin refresh route accepts
+scope all and an optional resumeRunId. It can continue a timed-out, failed or
+partial run, using only unfinished offers in its recorded plan. The continuation
+is linked to the original run and claims it once. The old run retains its
+partial counts and, if applicable, the TIMED_OUT outcome. Runs predating the
+plan fields remain readable and require a new authorized refresh. Disabled,
+removed or unavailable offers are never fetched merely because they were once
+in a plan.
+
+### Adapter compatibility
+
+| Retailer | Existing capabilities | Durable worker |
+| --- | --- | --- |
+| Public | Direct offer and HTML or JSON-LD category extraction. Existing Angular dynamic-state extraction. | Bounded static requests. Dynamic-only payloads without a recognized static listing remain unresolved. |
+| Kotsovolos | Direct offer and HTML or JSON-LD category extraction. Existing Next.js dynamic-state extraction. | Bounded static requests. Dynamic-only payloads without recognized static listing data remain unresolved. |
+| Plaisio | Direct offer, Pricelog structured category listings, and the existing targeted price refresh. | Bounded static discovery. Targeted price refresh retains its separate origin, deadline, and observation fences. |
+
+The shared browser-rendering path requires an installed Playwright browser,
+sufficient runtime resources and authorized source access. Existing dynamic
+and browser code is retained outside the durable path. It is never an
+alternative after an authorization denial. A durable request uses a bounded
+static fetch, refuses redirects, and distinguishes an explicit empty JSON-LD
+ItemList from an unknown schema. No merchant capability or access was tested
+live. Dynamic or browser expansion needs separately verified cancellation,
+resource bounds and source authorization.
+
+### Authorization, rollout, and limits
+
+The retail automation routes require the configured scheduler OIDC identity,
+audience and persisted enabled administrator approval. Administrator refresh and
+discovery routes keep their separate authorization. Verify both retail route
+audiences can use the configured audience before any separately approved
+activation. The rate-limit window already coordinates discovery and price
+refresh. Additional circuit-breaker policy can be evaluated with provider
+telemetry. Access-denied paths stop without attempting alternate transport.
+
+Deploying code and activating collection are separate decisions. First verify
+the exact Linux candidate and perform approved read-only inspection of legacy
+jobs, locks, source settings, and storage costs. A legacy nonexpiring writer
+lock requires explicit ownership verification before any recovery action.
+Estimate throughput from one checkpoint per authorized invocation and the
+retailer cooldown. Test a conservative continuation interval in a disposable
+environment before requesting activation. No new Firestore index is proposed.
+Check the existing latest-job retailer and startedAt query index, and measure
+catalog hydration and per-observation transaction costs.
+
+Cancel active discovery work and let leases expire before rollback. Retain
+historical prices, plan IDs, and checkpoints. Preserve Phase 3 coordinated
+backend and Firestore Rules rollout, the 15-minute strategic cache window and
+five-attempt shared strategic revision transaction limit.
+
+Pilot seed construction is covered with persistence explicitly disabled.
+Production seed writes and the guarded historical manifest test remain outside
+the acceptance run. Fixture concurrency uses randomized named databases or
+IDs. A prior catalog emulator transaction-closed error is tracked separately
+from competing-worker assertions inside the fixtures.
+
+The parallel local run reproduced the catalog failure. The emulator logged
+Transaction lock timeout and then Transaction is invalid or closed. Fixture
+files run in separate Node workers, the catalog uses a unique named database,
+and the failure did not require shared cleanup or shared application state.
+The release workflow runs suites serially on one emulator. Explicit competing
+worker and concurrent transaction assertions remain active inside the suites.
+This evidence establishes a shared emulator lock failure. It does not measure
+production Firestore contention.
