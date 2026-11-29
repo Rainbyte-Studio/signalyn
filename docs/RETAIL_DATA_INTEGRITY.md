@@ -23,3 +23,55 @@ Production reads refresh existing persisted records rather than relying on a onc
 Retain the Phase 3 coordinated rollout order. Validate Product Catalog routes and move active clients away from protected direct writes before enforcing its revised Firestore Rules. The strategic cache can remain stale on other instances for up to 15 minutes. Strategic identity operations share a revision document and use five transaction attempts. Retail review, observation and bridge transactions operate on retail documents and do not update that revision document.
 
 Production counts, existing seller attribution, provider authorization and realistic collection throughput are unverified. Legacy rows are readable without migration and gain no new verification automatically. The project did not execute an import, seed, migration, consolidation, collection, deployment or scheduler change. Frontend clients sending the old review request shape need the accompanying frontend update.
+
+## Phase 4.1 acceptance and rollout
+
+Automatic matching requires compatible manufacturer, model and category, with
+confirmed material variant values for capacity, RAM, color, connectivity,
+region, hardware revision, bundle and condition. Omitted values remain
+unknown. Legacy classifications and identifiers are not backfilled.
+JSON-LD crawlers forward string MPN and GTIN values when present. The bridge
+requires a retained retail identifier and an administrator's evidence
+reference or rationale. It does not verify the retailer's source automatically.
+
+A reassignment records the previous variant, clears current price and verified
+freshness on the offer, and preserves existing daily observations with their
+original attribution. The offer history endpoint exposes bounded history by
+offer ID even for observations that were unlinked when recorded. A refresh
+cannot replace the earlier day's snapshot with a different attribution. The
+next successful Athens reporting day can record the new identity. There is no
+automatic historical rewrite or reconciliation queue.
+
+Cross-retailer comparisons require EUR, explicitly VAT-inclusive first-party
+pricing, new standalone products, current available stock, and an eligible
+linked variant. Ambiguous marketplace and legacy tax or offer scope are
+excluded. A legacy price-only refresh cannot reaffirm unknown VAT or seller
+scope. History movements require compatible snapshots and coverage gaps do
+not count as unchanged. Service Intelligence retains its retail variant IDs.
+
+For destructive duplicate consolidation the request must identify one audited
+duplicate and its intended survivor. Both identities and references are
+re-read in a transaction. Existing historical observations block removal.
+Original JSON-LD parser coverage now runs offline. Its seed and all-source
+collection scenarios were removed from the automated test; targeted collection
+and persistence use fixtures.
+
+Rollout requires a read-only inventory of identifier validity, missing variant
+and tax evidence, unattributed marketplace offers, legacy review multiplicity,
+and links consumed by Service Intelligence. Check the active Firestore
+single-field indexes for offerId and canonicalProductId, including the existing
+variant/retailer history query. No index change is proposed by this patch.
+Measure full catalog hydration reads and transaction retries on representative
+volumes before enabling additional ingestion. Individual observations and
+their review dependencies are transactional. Runs can be partial across
+offers. The history endpoint reads at most 101 documents and reports truncation.
+A consolidation transaction handles one explicitly approved pair and at most
+100 offers. Strategic transactions and their revision document remain separate.
+
+Roll out the backend and frontend together for the new bridge evidence and
+duplicate approval controls. The server continues accepting the old review
+resolution field when supplied alone. Phase 4.1 leaves Firestore Rules unchanged.
+If rolling back, preserve recorded history and review decisions, disable legacy
+mutations that would ignore the new protections, and keep the Phase 3 coordinated
+backend and Rules deployment sequence. No migration or production rollout is
+authorized by these notes.

@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { Firestore } from '@google-cloud/firestore';
 import { matchOfferToCatalog, normalizeGtin } from '../src/server/retail/productMatcher';
-import { linkRetailVariantToStrategicProduct, persistRetailObservation, resolveMatchReview, retailDailyObservationId } from '../src/server/retail/retailPipelineService';
+import { getRetailOfferHistory, linkRetailVariantToStrategicProduct, persistRetailObservation, resolveMatchReview, retailDailyObservationId } from '../src/server/retail/retailPipelineService';
+import { auditProductDuplicates } from '../src/server/retail/productDeduplicationService';
 import { ingestDiscoveredProducts } from '../src/server/retail/productDiscoveryEngine';
 import { isComparableRetailOffer } from '../src/utils/dataIntegrityContracts';
 import type { RetailOffer, RetailMatchReview, RetailPriceHistoryEntry, RetailProduct } from '../src/types/retailPrice';
@@ -13,19 +14,35 @@ import type { RetailOffer, RetailMatchReview, RetailPriceHistoryEntry, RetailPro
 const variant: RetailProduct = {
   id: 'retail-fixture', name: 'Huawei Fixture 70 Pro 256GB', brand: 'Huawei', category: 'SMARTPHONES',
   modelFamily: 'Fixture 70 Pro', storage: '256GB', ean: '4006381333931', mpn: 'FIX-256',
+  ram: '8GB', color: 'Black', connectivity: '5G', regionalEdition: 'EU', hardwareRevision: 'A', bundle: 'STANDALONE', condition: 'NEW',
   isPilot: false, createdAt: '2026-11-01T10:00:00Z', updatedAt: '2026-11-01T10:00:00Z',
 };
 
 test('validates barcode checksums, scopes MPN and refuses ambiguous identifiers', () => {
+  assert.equal(normalizeGtin('96385074'), '00000096385074');
+  assert.equal(normalizeGtin('036000291452'), '00036000291452');
   assert.equal(normalizeGtin('4006381333931'), '04006381333931');
   assert.equal(normalizeGtin('04006381333931'), '04006381333931');
   assert.equal(normalizeGtin('4006381333932'), undefined);
   assert.equal(normalizeGtin('00000000'), undefined);
-  const input = { title: variant.name, brand: 'Huawei', mpn: ' fix-256 ' };
+  const input = { ...variant, title: variant.name, model: variant.modelFamily, brand: 'Huawei', mpn: ' fix-256 ' };
   assert.equal(matchOfferToCatalog(input, [variant]).confidence, 'EXACT');
   assert.notEqual(matchOfferToCatalog({ ...input, brand: 'Samsung' }, [variant]).confidence, 'EXACT');
   assert.equal(matchOfferToCatalog({ ...input, title: 'Huawei Fixture 70 Pro 512GB' }, [variant]).productId, undefined);
+  const conflicts = { brand: 'Samsung', category: 'AUDIO', model: 'Fixture 80 Pro', storage: '512GB',
+    ram: '16GB', color: 'Blue', connectivity: '4G', regionalEdition: 'US', hardwareRevision: 'B',
+    bundle: 'BUNDLE', condition: 'REFURBISHED', ean: '036000291452', mpn: 'OTHER' } as const;
+  for (const [field, value] of Object.entries(conflicts)) {
+    const actual = matchOfferToCatalog({ ...input, [field]: value }, [variant]);
+    assert.notEqual(actual.confidence, 'EXACT', field);
+    assert.notEqual(actual.confidence, 'HIGH_CONFIDENCE', field);
+  }
+  assert.equal(matchOfferToCatalog({ ...input, regionalEdition: undefined }, [variant]).confidence, 'NEEDS_REVIEW');
+  assert.equal(matchOfferToCatalog({ ...input, mpn: 'OTHER' }, [variant]).conflictDetected, true);
   const duplicate = { ...variant, id: 'retail-duplicate' };
+  const nameOnly = { ...duplicate, ean: undefined };
+  assert.equal(auditProductDuplicates([variant, nameOnly], []).candidates[0]?.consolidationSafe, false);
+  assert.equal(auditProductDuplicates([variant, duplicate], []).candidates[0]?.consolidationSafe, true);
   for (const order of [[variant, duplicate], [duplicate, variant]]) {
     const result = matchOfferToCatalog(input, order);
     assert.equal(result.confidence, 'NEEDS_REVIEW');
@@ -72,9 +89,12 @@ test('emulator commits offer, review and observations atomically across independ
     isAvailable: true, stockStatus: 'IN_STOCK', priceSourceType: 'LIVE_SCRAPED',
     observationStatus: 'LIVE_VERIFIED', isLiveVerified: true,
   };
-  const comparable = { ...offer, canonicalProductId: retail.id, matchConfidence: 'EXACT' as const };
+  const comparable = { ...offer, vatTreatment: 'VAT_INCLUDED' as const, offerScope: 'FIRST_PARTY' as const, condition: 'NEW', bundle: 'STANDALONE', canonicalProductId: retail.id, matchConfidence: 'EXACT' as const };
   const now = Date.parse('2026-11-02T10:00:00Z');
   assert.equal(isComparableRetailOffer(comparable, now), true);
+  for (const details of [{vatTreatment: undefined}, {condition: 'USED'}, {bundle: 'BUNDLE'}, {sellerId: 's'}, {offerScope: undefined}, {isAvailable: false}] ) {
+    assert.equal(isComparableRetailOffer({ ...comparable, ...details }, now), false);
+  }
   assert.equal(isComparableRetailOffer({ ...comparable, priceSourceType: 'SEEDED_PILOT' }, now), false);
   assert.equal(isComparableRetailOffer({ ...comparable, matchConfidence: 'NEEDS_REVIEW' }, now), false);
   assert.equal(isComparableRetailOffer(comparable, Date.parse('2026-11-04T10:00:00Z')), false);
@@ -106,17 +126,24 @@ test('emulator commits offer, review and observations atomically across independ
     assert.deepEqual(await resolveMatchReview(review.id, resolved.status as 'APPROVED', retail.id, 'admin-id', second), resolved);
     assert.equal((await second.collection('retailOffers').doc(offer.id).get()).get('canonicalProductId'), retail.id);
 
-    const later = { ...observation, recordedAt: '2026-11-01T10:02:00Z', priceCents: 49000 };
+    assert.equal((await second.collection('retailOffers').doc(offer.id).get()).get('currentPriceCents'), null);
+    assert.equal(await persistRetailObservation(offer, { ...observation, recordedAt: '2026-11-01T10:02:00Z' }, { review }, second), null);
+    const original = await second.collection('retailPriceHistory').doc(observation.id).get();
+    assert.equal(original.get('canonicalProductId'), undefined);
+    assert.equal(original.get('priceCents'), 50000);
+    assert.equal((await getRetailOfferHistory(offer.id, second)).history[0]?.priceCents, 50000);
+    const later = { ...observation, id: retailDailyObservationId(offer, '2026-11-02'),
+      dateAthens: '2026-11-02', recordedAt: '2026-11-01T22:02:00Z', priceCents: 49000 };
     await Promise.all([
       persistRetailObservation(offer, later, { review }, second),
-      persistRetailObservation(offer, { ...later, priceCents: 49500, recordedAt: '2026-11-01T10:01:30Z' }, { review }, db),
+      persistRetailObservation(offer, { ...later, priceCents: 49500, recordedAt: '2026-11-01T22:01:30Z' }, { review }, db),
     ]);
     const latest = await second.collection('retailOffers').doc(offer.id).get();
     assert.equal(latest.get('currentPriceCents'), 49000);
     assert.equal(latest.get('canonicalProductId'), retail.id);
     assert.equal(latest.get('matchReviewId'), review.id);
     await assert.rejects(persistRetailObservation({ ...offer, sellerId: 'another-seller' },
-      { ...later, recordedAt: '2026-11-01T10:03:00Z' }, {}, second), /identity changed/);
+      { ...later, recordedAt: '2026-11-01T22:03:00Z' }, {}, second), /identity changed/);
     const child = execFileSync(process.execPath, [...process.execArgv.filter(arg => arg !== '--test'),
       '-e', [
         "const { Firestore } = require('@google-cloud/firestore');",
@@ -124,10 +151,10 @@ test('emulator commits offer, review and observations atomically across independ
         "Promise.all([db.collection('retailOffers').doc(process.argv[1]).get(),",
         "db.collection('retailPriceHistory').doc(process.argv[2]).get()])",
         ".then(rows => console.log(JSON.stringify([rows[0].get('currentPriceCents'), rows[1].get('priceCents')]))).finally(() => db.terminate());",
-      ].join(' '), offer.id, observation.id], { encoding: 'utf8', timeout: 15000 });
+      ].join(' '), offer.id, later.id], { encoding: 'utf8', timeout: 15000 });
     assert.deepEqual(JSON.parse(child), [49000, 49000]);
 
-    await assert.rejects(linkRetailVariantToStrategicProduct(retail.id, strategicId, 'admin-id', db), /verified model/);
+    await assert.rejects(linkRetailVariantToStrategicProduct(retail.id, strategicId, 'admin-id', 'Synthetic manufacturer cross-reference', db), /verified model/);
     await db.collection('products').doc(strategicId).set({
       id: strategicId, name: 'Fixture 70 Pro', companyId: 'comp-huawei', category: 'Smartphones',
       entityLevel: 'PRODUCT_MODEL', lifecycle: 'RELEASED', active: true, aliases: [],
@@ -138,9 +165,9 @@ test('emulator commits offer, review and observations atomically across independ
       }],
     });
     await db.collection('products').doc(strategicId).update({ name: 'Huawei Fixture 70 Ultra', aliases: ['Fixture 70 Pro'] });
-    await assert.rejects(linkRetailVariantToStrategicProduct(retail.id, strategicId, 'admin-id', db), /verified model/);
+    await assert.rejects(linkRetailVariantToStrategicProduct(retail.id, strategicId, 'admin-id', 'Synthetic manufacturer cross-reference', db), /verified model/);
     await db.collection('products').doc(strategicId).update({ name: 'Huawei Fixture 70 Pro', aliases: [] });
-    const link = await linkRetailVariantToStrategicProduct(retail.id, strategicId, 'admin-id', db);
+    const link = await linkRetailVariantToStrategicProduct(retail.id, strategicId, 'admin-id', 'Synthetic manufacturer cross-reference', db);
     assert.equal(link.productId, strategicId);
     assert.deepEqual((await second.collection('retailProducts').doc(retail.id).get()).get('strategicLink'), link);
     assert.equal((await second.collection('products').doc(strategicId).get()).get('strategicLink'), undefined);
@@ -171,4 +198,23 @@ test('emulator isolates marketplace sellers and deduplicates repeated retailer r
     const history = await Promise.all(offers.docs.map(doc => db.collection('retailPriceHistory').where('offerId', '==', doc.id).get()));
     assert.deepEqual(history.map(rows => rows.docs[0].get('priceCents')).sort(), [49000, 51000]);
   } finally { await db.terminate(); }
+});
+
+test('emulator denies direct retail writes, including clients with administrator claims', { skip: !emulator }, async () => {
+  assert.match(emulator!, /^127\.0\.0\.1:\d+$/);
+  const { initializeApp, deleteApp } = await import('firebase/app');
+  const { connectFirestoreEmulator, getFirestore, doc, setDoc, terminate } = await import('firebase/firestore');
+  for (const admin of [false, true]) {
+    const app = initializeApp({ projectId: 'demo-signalyn' }, 'retail-rules-' + randomUUID());
+    const client = getFirestore(app);
+    connectFirestoreEmulator(client, '127.0.0.1', Number(emulator!.split(':')[1]), {
+      mockUserToken: { sub: 'retail-rules-fixture', admin, email: 'fixture@example.invalid', email_verified: true },
+    });
+    try {
+      for (const collection of ['retailProducts', 'retailOffers', 'retailPriceHistory', 'retailMatchReviews']) {
+        await assert.rejects(setDoc(doc(client, collection, 'fixture-' + randomUUID()), { fixture: true }),
+          { code: 'permission-denied' });
+      }
+    } finally { await terminate(client); await deleteApp(app); }
+  }
 });
