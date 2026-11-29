@@ -25,6 +25,7 @@
  */
 
 import assert from 'assert';
+import { _setTestIdentityOverride, _resetTestOverrides } from '../src/server/firestoreAdmin';
 import {
   buildDeterministicMatchId,
   matchAdvisoryToCatalogProducts,
@@ -513,7 +514,8 @@ async function runS122Tests() {
     ['prod-hw-pura70'],
     'Huawei Pura 70 quarterly schedule must match ONLY Pura 70 and never Pura 80'
   );
-  assert.strictEqual(mPura70[0].confidence, 'VERIFIED');
+  assert.strictEqual(mPura70[0].confidence, 'LIKELY');
+  assert.strictEqual(mPura70[0].relationshipType, 'OFFICIAL_UPDATE_ELIGIBILITY');
 
   const mPura80 = matchAdvisoryToCatalogProducts(SAMPLE_ADVISORIES[6], SAMPLE_CATALOG);
   assert.deepStrictEqual(
@@ -521,7 +523,8 @@ async function runS122Tests() {
     ['prod-hw-pura80-pro'],
     'Huawei Pura 80 Pro monthly schedule must match ONLY Pura 80 Pro and never Pura 70'
   );
-  assert.strictEqual(mPura80[0].confidence, 'VERIFIED');
+  assert.strictEqual(mPura80[0].confidence, 'LIKELY');
+  assert.strictEqual(mPura80[0].relationshipType, 'OFFICIAL_UPDATE_ELIGIBILITY');
   console.log('  ✓ Huawei Pura 70 vs Pura 80 generational isolation verified');
   passed++;
 
@@ -874,7 +877,8 @@ async function runS122Tests() {
   process.exit(0);
 }
 
-runS122Tests().catch((err) => {
+_setTestIdentityOverride({ initialized: false, credentialMode: 'MISSING', projectId: 'fixture-project', databaseId: 'fixture-database' });
+runS122Tests().finally(_resetTestOverrides).catch((err) => {
   console.error('Fatal test failure in serviceMatchPersistence.test.ts:', err);
   process.exit(1);
 });

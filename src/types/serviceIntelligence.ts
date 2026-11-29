@@ -224,6 +224,8 @@ export interface ServiceProductMatch {
   relationshipType?: MatchRelationshipType;
   evidenceStrength?: MatchEvidenceStrength;
   matcherRuleId?: string;
+  ruleId?: string; // Compatibility alias emitted by the authenticity matcher.
+  whyNotHigherConfidence?: string;
   matcherVersion?: string;
   evidence: string[];
   matchEvidence?: string[]; // Alias for UI compatibility
@@ -798,44 +800,45 @@ export interface DuplicateAdvisoryGroup {
 }
 
 export interface ProviderAdapterHealthAudit {
-  provider: 'Apple' | 'Huawei' | 'Samsung' | 'CISA_KEV' | 'NIST_NVD';
   sourceId: ServiceSourceId;
-  officialEndpoint: string;
+  providerName: string;
   adapterVersion: string;
-  status: 'HEALTHY' | 'PARSING_CAVEATS_DETECTED' | 'RATE_LIMITED' | 'DEGRADED';
-  persistedAdvisoriesCount: number;
+  status: 'HEALTHY' | 'STORED_RECORDS_NEED_RESYNC';
+  persistedAdvisoryCount: number;
   verifiedAuthenticCount: number;
-  caveatsOrLegacyArtifactsCount: number;
   unverifiableCount: number;
-  advisoriesWithExtractedCvesCount: number;
-  zeroCveOrScheduleAdvisoriesCount: number;
-  totalExtractedCveLinks: number;
-  adapterFixesApplied: string[];
-  discrepanciesFoundInPersistedData: string[];
+  advisoriesWithExtractedCves: number;
+  advisoriesMissingExpectedCves: number;
+  zeroCveMaintenanceReleasesCount: number;
+  malformedTitlesCount: number;
+  crossMonthDuplicateCveCount: number;
+  headerContaminatedScheduleCount: number;
+  adapterFixesImplemented: string[];
+  storedRecordFindings: string[];
 }
 
 export type S125QualityGateCheckId =
-  | 'CHECK_01_SOURCE_AUTHENTICITY'
-  | 'CHECK_02_ADVISORY_IDENTITY_INTEGRITY'
-  | 'CHECK_03_BULLETIN_TITLE_CONSISTENCY'
-  | 'CHECK_04_PUBLICATION_DATE_VALIDITY'
-  | 'CHECK_05_CVE_EXTRACTION_PROVENANCE'
-  | 'CHECK_06_PRODUCT_CLASSIFICATION_CORRECTNESS'
-  | 'CHECK_07_MANUFACTURER_AND_GENERATION_MATCHING'
-  | 'CHECK_08_UPDATE_ELIGIBILITY_VS_VULNERABILITY_SEPARATION'
-  | 'CHECK_09_UNSUPPORTED_VERIFIED_MATCHES'
-  | 'CHECK_10_DUPLICATE_ADVISORY_DETECTION'
-  | 'CHECK_11_SOURCE_SPECIFIC_EXTRACTION_FAILURES'
-  | 'CHECK_12_PRODUCTION_DATASET_RECONCILIATION';
+  | 'SOURCE_AUTHENTICITY'
+  | 'APPLE_PARSE_INTEGRITY'
+  | 'HUAWEI_PARSE_INTEGRITY'
+  | 'SAMSUNG_PARSE_INTEGRITY'
+  | 'CISA_KEV_INTEGRITY'
+  | 'NIST_NVD_INTEGRITY'
+  | 'PRODUCT_CLASSIFICATION_INTEGRITY'
+  | 'EVIDENCE_COMPLETENESS'
+  | 'CONFIDENCE_DISCIPLINE'
+  | 'DUPLICATE_PREVENTION'
+  | 'CANDIDATE_COUNT_EXPLAINABILITY'
+  | 'FIRESTORE_RECONCILIATION_SAFETY';
 
 export interface S125QualityGateCheckItem {
   checkNumber: number;
   checkId: S125QualityGateCheckId;
-  name: string;
+  title: string;
   status: 'PASS' | 'NEEDS_REVIEW' | 'BLOCKED';
-  summary: string;
-  failureOrReviewReasons: string[];
-  affectedRecordIds: string[];
+  explanation: string;
+  affectedCount: number;
+  affectedIds: string[];
 }
 
 export interface S125QualityGateReport {
@@ -914,9 +917,9 @@ export interface OfficialAdapterAndIntegrityAuditReport {
   auditedAt: string;
   version: string;
   providerHealth?: ProviderAdapterHealthAudit[];
-  providerAdapterHealth?: any[];
-  productClassificationAudit?: any;
-  duplicateAdvisoriesAudit?: any;
+  providerAdapterHealth?: ProviderAdapterHealthAudit[];
+  productClassificationAudit?: ReturnType<typeof import('../server/service/serviceProductMatcher').auditCanonicalProductClassifications>;
+  duplicateAdvisoriesAudit?: ReturnType<typeof import('../server/service/serviceProductMatcher').detectDuplicateAdvisories>;
   qualityGate12Check: S125QualityGateReport;
   reconciliationPreview: ProductionReconciliationPreview;
   sourceSyncAudit?: SourceSyncSchemaAuditSummary;

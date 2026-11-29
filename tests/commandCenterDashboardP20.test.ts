@@ -47,10 +47,10 @@ const mockCompanies: Company[] = [
   {
     id: 'comp-huawei',
     name: 'HUAWEI',
-    normalizedName: 'huawei',
     isMyCompany: true,
     isCompetitor: false,
-    tracked: true,
+    active: true,
+    website: 'https://example.invalid',
     categories: ['Smartphones', 'Wearables', 'Tablets', 'Audio'],
     aliases: ['Huawei'],
     hqCountry: 'CN',
@@ -60,10 +60,10 @@ const mockCompanies: Company[] = [
   {
     id: 'comp-apple',
     name: 'Apple',
-    normalizedName: 'apple',
     isMyCompany: false,
     isCompetitor: true,
-    tracked: true,
+    active: true,
+    website: 'https://example.invalid',
     categories: ['Smartphones', 'Wearables', 'Tablets', 'Audio'],
     aliases: ['Apple Inc.'],
     hqCountry: 'US',
@@ -73,10 +73,10 @@ const mockCompanies: Company[] = [
   {
     id: 'comp-samsung',
     name: 'Samsung',
-    normalizedName: 'samsung',
     isMyCompany: false,
     isCompetitor: true,
-    tracked: true,
+    active: true,
+    website: 'https://example.invalid',
     categories: ['Smartphones', 'Wearables', 'Tablets', 'Audio'],
     aliases: ['Samsung Electronics'],
     hqCountry: 'KR',
@@ -86,17 +86,15 @@ const mockCompanies: Company[] = [
 ];
 
 const mockSettings: IntelligenceSettings = {
-  id: 'default',
   myCompanyId: 'comp-huawei',
   myCompanyName: 'HUAWEI',
-  competitorIds: ['comp-apple', 'comp-samsung'],
   competitorSets: {
     Smartphones: ['comp-apple', 'comp-samsung'],
   },
   defaultMarket: 'GR',
-  defaultLanguage: 'el',
-  autoAnalyzeNewArticles: false,
-  updatedAt: refNowIso,
+  autoAnalyzeArticles: false,
+  collectionIntervalMinutes: 120,
+  retentionDays: 90,
 };
 
 // 1. Target Context & Manufacturer Normalization
@@ -181,6 +179,7 @@ const sampleStories: Story[] = [
     summary: 'Single forum post speculates on an unannounced tablet.',
     status: 'NEW',
     storyType: 'RUMOR',
+    primaryProductId: null,
     importanceScore: 75,
     strategicImportanceScore: 75,
     confidence: 0.45,

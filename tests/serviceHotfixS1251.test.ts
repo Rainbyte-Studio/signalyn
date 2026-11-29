@@ -20,6 +20,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { _setTestIdentityOverride, _resetTestOverrides } from '../src/server/firestoreAdmin';
 import {
   cleanAppleReleaseTitle,
   parseAppleSecurityIndexHtml,
@@ -349,10 +350,9 @@ function buildRepresentativeDataset(): {
       id: 'prod-apple-iphone-16-pro',
       name: 'Apple iPhone 16 Pro 256GB',
       brand: 'Apple',
-      category: 'Smartphones',
-      releaseYear: 2024,
-      msrpEur: 1229,
-      isActive: true,
+      category: 'SMARTPHONES',
+      isPilot: false,
+      modelFamily: 'iPhone 16 Pro',
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
     },
@@ -360,10 +360,9 @@ function buildRepresentativeDataset(): {
       id: 'prod-apple-watch-s11-case-band',
       name: 'Apple Watch Series 11 GPS 46mm Aluminium Case with Sport Band',
       brand: 'Apple',
-      category: 'Wearables',
-      releaseYear: 2025,
-      msrpEur: 479,
-      isActive: true,
+      category: 'WEARABLES',
+      isPilot: false,
+      modelFamily: 'Watch Series 11',
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
     },
@@ -371,10 +370,9 @@ function buildRepresentativeDataset(): {
       id: 'prod-huawei-pura-70-ultra',
       name: 'Huawei Pura 70 Ultra 512GB',
       brand: 'Huawei',
-      category: 'Smartphones',
-      releaseYear: 2024,
-      msrpEur: 1499,
-      isActive: true,
+      category: 'SMARTPHONES',
+      isPilot: false,
+      modelFamily: 'Pura 70 Ultra',
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
     },
@@ -382,10 +380,9 @@ function buildRepresentativeDataset(): {
       id: 'prod-samsung-s25-ultra',
       name: 'Samsung Galaxy S25 Ultra 512GB',
       brand: 'Samsung',
-      category: 'Smartphones',
-      releaseYear: 2025,
-      msrpEur: 1449,
-      isActive: true,
+      category: 'SMARTPHONES',
+      isPilot: false,
+      modelFamily: 'Galaxy S25 Ultra',
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
     },
@@ -894,7 +891,8 @@ async function runTests() {
   console.log(`\nALL ${passed}/15 S1.2.5.1 REGRESSION TESTS PASSED!`);
 }
 
-runTests().catch((err) => {
+_setTestIdentityOverride({ initialized: false, credentialMode: 'MISSING', projectId: 'fixture-project', databaseId: 'fixture-database' });
+runTests().finally(_resetTestOverrides).catch((err) => {
   console.error('S1.2.5.1 Regression Test Suite FAILED:', err);
   process.exit(1);
 });

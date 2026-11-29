@@ -72,7 +72,7 @@ runTest('T1.3', 'resolveServerReleaseProvenance falls back to deterministic sour
       GIT_COMMIT: '',
       K_REVISION: 'signalyn-00032-test'
     },
-    releaseFilePayload: null
+    manifestData: null
   });
   assert.match(prov.commitSha, /^src-[0-9a-f]{12}$/);
   assert.equal(prov.sourceFingerprint, prov.commitSha);
@@ -85,7 +85,7 @@ runTest('T1.4', 'resolveServerReleaseProvenance preserves explicit git commit SH
     env: {
       COMMIT_SHA: 'a1b2c3d4e5f6'
     },
-    releaseFilePayload: null
+    manifestData: null
   });
   assert.equal(prov.commitSha, 'a1b2c3d4e5f6');
   assert.equal(prov.provenanceType, 'GIT_COMMIT_SHA');
@@ -363,8 +363,13 @@ runTest('T4.3', 'DailyBriefView, OverviewDashboard, RetailPricesView, SourcesMan
     overviewSrc.includes('isModulesLoading && retailStats === null && retailProducts.length === 0'),
     'OverviewDashboard must guard retail panel while loading'
   );
+  const retailStatsUpdate = retailSrc.indexOf('setStats(resolvedStats);');
+  const retailProductsUpdate = retailSrc.indexOf('setProducts(prodData.products || []);');
+  const retailLoadingCompletion = retailSrc.indexOf('setLoading(false);', retailProductsUpdate);
   assert.ok(
-    retailSrc.includes('if (loading && (!stats || products.length === 0))'),
+    retailSrc.includes('if (loading && !stats)') &&
+      retailStatsUpdate >= 0 && retailProductsUpdate > retailStatsUpdate &&
+      retailLoadingCompletion > retailProductsUpdate,
     'RetailPricesView must guard initial loading until stats and products resolve'
   );
   assert.ok(sourcesSrc.includes('isLoading && sources.length === 0'), 'SourcesManager must guard table empty state while loading');

@@ -1,0 +1,143 @@
+name: Foundation Linux release verification
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-release:
+    if: github.event.pull_request.head.ref == 'fix/foundation-build-stabilization' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TZ: UTC
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+          architecture: x64
+      - name: Verify pinned tools and clean install
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(node --version)" = v22.23.5
+          test "$(npm --version)" = 10.9.9
+          npm ci --no-audit --no-fund
+          git diff --exit-code -- package-lock.json
+      - name: TypeScript and frontend build
+        run: |
+          npm run lint
+          npm run build
+      - name: Offline regression and read-only startup fixtures
+        shell: bash
+        run: |
+          unset FIRESTORE_EMULATOR_HOST GOOGLE_APPLICATION_CREDENTIALS GEMINI_API_KEY GOOGLE_API_KEY ANALYSIS_ADMIN_KEY
+          guard="$RUNNER_TEMP/offline.cjs"
+          cat > "$guard" <<'EOF'
+          const deny = () => { throw new Error('Outbound test transport is disabled'); };
+          globalThis.fetch = deny;
+          require('node:net').Socket.prototype.connect = deny;
+          require('node:dgram').Socket.prototype.send = deny;
+          EOF
+          node --require "$guard" --test scripts/release-context.test.mjs
+          node --require "$guard" --import tsx --test \
+            tests/phase5c13ProductCatalogAudit.test.ts \
+            tests/p2322OperationalConsistencyReleaseTraceability.test.ts \
+            tests/p2323DeploymentReadinessReview.test.ts \
+            tests/p232DataIntegrityMetrics.test.ts \
+            tests/targetedRetailCollection.test.ts \
+            tests/apiAuthorizationAudit.test.ts \
+            tests/p2324SchedulerSafetyGate.test.ts \
+            tests/commandCenterDashboardP20.test.ts \
+            tests/p2325ReleaseProvenanceRetailLoading.test.ts \
+            tests/uiP223RetailBriefCatalog.test.ts \
+            tests/serviceAdapterAndIntegrityS125.test.ts \
+            tests/serviceHotfixS1251.test.ts \
+            tests/serviceSourceAuthenticityAudit.test.ts \
+            tests/serviceMatchPersistence.test.ts
+          node --require "$guard" node_modules/vitest/vitest.mjs run \
+            tests/productionStartupReadOnly.test.ts tests/designConstitution.test.ts
+      - name: Stage and verify exact candidate release archive
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          node scripts/release-context.mjs stage "$SOURCE_SHA" "$RUNNER_TEMP/context.tar" > "$RUNNER_TEMP/stage.json"
+          node scripts/release-context.mjs verify "$SOURCE_SHA" "$RUNNER_TEMP/context.tar" > "$RUNNER_TEMP/verify.json"
+          jq -e --arg sha "$SOURCE_SHA" '.status == "PASS" and .source == $sha' "$RUNNER_TEMP/verify.json"
+          jq -r '"Release context SHA-256: " + .archiveSha256' "$RUNNER_TEMP/verify.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build pinned Linux release image from verified archive
+        shell: bash
+        run: |
+          timestamp="$(jq -er '.sourceCommitTimestamp' "$RUNNER_TEMP/stage.json")"
+          docker build --platform linux/amd64 --file Dockerfile.release \
+            --build-arg "SOURCE_SHA=$SOURCE_SHA" --build-arg "SOURCE_COMMIT_TIMESTAMP=$timestamp" \
+            --tag signalyn-release-ci - < "$RUNNER_TEMP/context.tar"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' signalyn-release-ci)" = linux/amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' signalyn-release-ci)" = "$SOURCE_SHA"
+          docker run --rm --network none --entrypoint node signalyn-release-ci --version | grep -Fx v22.23.5
+      - name: Verify provenance and isolated container startup
+        shell: bash
+        run: |
+          timestamp="$(jq -er '.sourceCommitTimestamp' "$RUNNER_TEMP/stage.json")"
+          container="$(docker run --detach --network none signalyn-release-ci)"
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          docker exec "$container" node -e '
+            const assert = require("node:assert/strict");
+            const manifest = require("./dist/release-metadata.json");
+            assert.equal(manifest.commitSha, process.argv[1]);
+            assert.equal(manifest.buildTimestamp, process.argv[2]);
+            assert.equal(manifest.environment, "cloud-run-production");
+          ' "$SOURCE_SHA" "$timestamp"
+          docker exec "$container" node -e '
+            (async () => {
+              for (let attempt = 0; attempt < 25; attempt++) {
+                try {
+                  const res = await fetch("http://127.0.0.1:8080/api/health", { signal: AbortSignal.timeout(1000) });
+                  if (res.ok && (await res.json()).status === "ok") return;
+                } catch {}
+                await new Promise(resolve => setTimeout(resolve, 1000));
+              }
+              throw new Error("Release container did not become healthy");
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+          ' || { docker logs "$container"; exit 1; }
+
+  retail-emulator:
+    if: github.event.pull_request.head.ref == 'fix/foundation-build-stabilization' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      FIRESTORE_EMULATOR_HOST: 127.0.0.1:8493
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --no-audit --no-fund
+      - name: Run targeted retail transaction fixture against disposable emulator
+        shell: bash
+        run: |
+          unset GOOGLE_APPLICATION_CREDENTIALS GEMINI_API_KEY GOOGLE_API_KEY ANALYSIS_ADMIN_KEY
+          jar="$RUNNER_TEMP/firestore-emulator.jar"
+          log="$RUNNER_TEMP/firestore-emulator.log"
+          curl -fsSL --retry 3 https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar -o "$jar"
+          echo "9d43599ed6151199e8d604dc87fac51218e49e5f3a48519b1ae560bbe5e3382d  $jar" | sha256sum -c -
+          java -jar "$jar" --host 127.0.0.1 --port 8493 \
+            --project_id demo-signalyn --single_project_mode true --rules firestore.rules >"$log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 "http://$FIRESTORE_EMULATOR_HOST/" >/dev/null
+          node --import tsx --test --test-name-pattern='Firestore emulator fences' tests/targetedRetailCollection.test.ts

@@ -25,7 +25,6 @@ import {
   RetailProduct,
   RetailOffer,
   RetailPriceHistoryEntry,
-  RetailCategory,
 } from '../../types/retailPrice';
 import { normalizeBrand, isSameBrand, getCanonicalBrandDisplayName } from './brandNormalizer';
 import { getServerDb } from '../serverFirestoreAdapter';
@@ -41,7 +40,7 @@ export interface ProductDuplicateCandidate {
   duplicateProductId: string;
   duplicateProductName: string;
   brand: string;
-  category: RetailCategory;
+  category: RetailProduct['category'];
   confidenceScore: number;
   confidenceTier: 'EXACT_UNAMBIGUOUS' | 'AMBIGUOUS_MANUAL_REVIEW' | 'VARIANT_CONFLICT_REJECTED';
   reasons: string[];

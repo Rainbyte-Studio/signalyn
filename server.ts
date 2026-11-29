@@ -1852,13 +1852,11 @@ async function startServer() {
   // Query service advisories with rich filters
   app.get('/api/service/advisories', async (req, res) => {
     try {
-      const { manufacturer, advisoryType, severity, isCisaKevOnly, verifiedOnly, searchQuery } = req.query;
+      const { manufacturer, advisoryType, severity, searchQuery } = req.query;
       const advisories = await getServiceAdvisories({
         manufacturer: manufacturer ? String(manufacturer) : undefined,
         advisoryType: advisoryType ? String(advisoryType) : undefined,
         severity: severity ? String(severity) : undefined,
-        isCisaKevOnly: isCisaKevOnly === 'true',
-        verifiedOnly: verifiedOnly === 'true',
         searchQuery: searchQuery ? String(searchQuery) : undefined,
       });
       res.json({ success: true, advisories });
@@ -1884,15 +1882,14 @@ async function startServer() {
     }
   });
 
-  // Query product matches (defaults to authoritative persisted matches; includeCandidates=true includes unpersisted candidates)
+  // Public queries return authoritative persisted matches.
   app.get('/api/service/product-matches', async (req, res) => {
     try {
-      const { advisoryId, productId, confidence, includeCandidates } = req.query;
+      const { advisoryId, productId, confidence } = req.query;
       const matches = await getServiceProductMatches({
         advisoryId: advisoryId ? String(advisoryId) : undefined,
         productId: productId ? String(productId) : undefined,
         confidence: confidence ? String(confidence) : undefined,
-        includeCandidates: includeCandidates === 'true',
       });
       res.json({ success: true, matches });
     } catch (err: unknown) {
@@ -2415,7 +2412,7 @@ async function startServer() {
         const stats = await getServiceDashboardStats();
         const gate = evaluateStartupServiceHydrationGate({
           policy,
-          persistenceStatus: stats.persistedMatchesStatus,
+          persistenceStatus: stats.persistedMatchesStatus ?? 'UNAVAILABLE',
           totalAdvisories: stats.totalAdvisories,
         });
 

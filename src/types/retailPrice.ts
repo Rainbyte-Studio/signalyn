@@ -197,7 +197,8 @@ export interface RetailProduct {
   id: string; // e.g. "prod-huawei-pura-70-pro-512"
   name: string; // e.g. "HUAWEI Pura 70 Pro 512GB"
   brand: string; // e.g. "HUAWEI", "Apple", "Samsung", "Xiaomi", "Honor", "Garmin", "Sony", "Bose", "Lenovo", "Nothing"
-  category: RetailCategory;
+  // Service matching also reads legacy laptop records from the persisted catalog.
+  category: RetailCategory | 'LAPTOPS';
   modelFamily: string; // e.g. "Pura 70 Pro"
   storage?: string; // e.g. "512GB", "256GB", "128GB"
   color?: string; // e.g. "Black", "Titanium Black", "Silver Frost"
@@ -351,8 +352,8 @@ export interface RetailDashboardStats {
   retailerCoverage: {
     retailerId: RetailSourceId;
     retailerName: string;
-    status: RetailSourceStatus;
-    readinessState: RetailerReadinessState;
+    status: RetailSourceStatus | 'PILOT_SEEDED';
+    readinessState: RetailerReadinessState | 'SEEDED_ONLY';
     connectivityStatus?: 'OPERATIONAL' | 'ACCESS_BLOCKED' | 'UNVERIFIED';
     lastDiscoveryStatus?: string;
     lastSuccessfulCollectionAt?: string;

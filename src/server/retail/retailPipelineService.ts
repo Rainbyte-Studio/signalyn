@@ -610,7 +610,7 @@ export async function getRetailDashboardStats(): Promise<RetailDashboardStats> {
     ? Array.from(memSources.values())
     : await getRetailSourceConfigs();
 
-  const retailerCoverage = configuredSources.map((src) => {
+  const retailerCoverage: RetailDashboardStats['retailerCoverage'] = configuredSources.map((src) => {
     const srcOffers = activeOffers.filter((o) => o.retailerId === src.id);
     const liveOffersForRetailer = srcOffers.filter(
       (o) => o.isLiveVerified === true && o.observationStatus === 'LIVE_VERIFIED' && (o.currentPriceCents ?? 0) > 0

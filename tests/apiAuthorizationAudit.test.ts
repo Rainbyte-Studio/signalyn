@@ -220,6 +220,10 @@ async function runApiAuthorizationTests() {
       email_verified: true,
     }));
 
+    firestoreAdmin._setTestFirestoreDb({
+      collection: () => ({ doc: () => ({ get: async () => ({ exists: false }) }) }),
+    });
+
     const mock = createMockResponse();
     let nextCalled = false;
     const req = {
