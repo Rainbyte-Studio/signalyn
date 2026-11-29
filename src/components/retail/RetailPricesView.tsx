@@ -246,7 +246,7 @@ export const RetailPricesView: React.FC = () => {
     fetchRetailData();
   }, []);
 
-  const handleTriggerCollection = async () => {
+  const handleTriggerCollection = async (resumeRunId?: string) => {
     setCollecting(true);
     setError(null);
     try {
@@ -254,7 +254,7 @@ export const RetailPricesView: React.FC = () => {
       const res = await fetch('/api/retail/collect', {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: 'all' }),
+        body: JSON.stringify({ scope: 'all', resumeRunId }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -571,7 +571,7 @@ export const RetailPricesView: React.FC = () => {
 
             {canManage && (
               <button
-                onClick={handleTriggerCollection}
+                onClick={() => handleTriggerCollection()}
                 disabled={collecting}
                 title="Admin Action: Trigger live HTTP price collection across enabled Greek retailers"
                 className="px-3.5 py-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 disabled:opacity-50 text-amber-200 border border-amber-500/40 font-medium text-xs flex items-center gap-2 transition-colors cursor-pointer"
@@ -609,6 +609,13 @@ export const RetailPricesView: React.FC = () => {
                 {latestRun && (
                   <span className="text-slate-400">
                     • Latest Collection Run: {latestRun.id} ({latestRun.status})
+                    {canManage && latestRun.scope === 'ALL_SOURCES_PRICE_REFRESH' && !latestRun.continuedBy &&
+                      latestRun.refreshOfferIds?.some(id => !latestRun.finishedOfferIds?.includes(id)) &&
+                      (['PARTIAL', 'FAILED', 'TIMED_OUT'].includes(latestRun.status) ||
+                        (latestRun.status === 'RUNNING' && (latestRun.workerLeaseExpiresAt ?? Infinity) <= Date.now())) && (
+                        <button type="button" className="ml-2 text-xs underline" disabled={collecting}
+                          onClick={() => handleTriggerCollection(latestRun.id)}>Resume unfinished offers</button>
+                      )}
                     {latestRun.id.startsWith('targeted-plaisio-gr-') && (
                       <> · Plaisio only · {latestRun.totalCollected} of {latestRun.totalAttempted} attempted offers refreshed (limit 5)</>
                     )}

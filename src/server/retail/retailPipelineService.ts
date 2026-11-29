@@ -152,7 +152,7 @@ const PILOT_BASELINE_MINUS30_DATE_ATHENS = '2025-01-19';
  */
 export async function seedPilotCatalog(
   force = false,
-  options: { persistToDisk?: boolean } = {}
+  options: { persistToDisk?: boolean; inMemoryOnly?: boolean } = {}
 ): Promise<{
   sourcesCount: number;
   productsCount: number;
@@ -323,7 +323,7 @@ export async function seedPilotCatalog(
   }
 
   // Hydrate persisted state from Firestore and local durable snapshot when not forcing a clean test reset
-  if (!force) {
+  if (!force && !options.inMemoryOnly) {
     try {
       const [fsProducts, fsOffers, fsHistory, fsReviews] = await Promise.all([
         readFirestoreCollectionFallback<RetailProduct>('retailProducts'),
@@ -349,8 +349,8 @@ export async function seedPilotCatalog(
     }
   }
 
-  // Normal catalog hydration is read-only. Persist the pilot catalog only on explicit seed.
-  if (!force) {
+  // Fixture-only construction exits before any Firestore write.
+  if (!force || options.inMemoryOnly) {
     isInitialized = true;
     return {
       sourcesCount: memSources.size,
@@ -409,19 +409,26 @@ export async function seedPilotCatalog(
 export async function executeRetailCollection(
   triggeredBy: 'MANUAL' | 'SCHEDULED' | 'PILOT_SEED' = 'MANUAL',
   fixture?: { db: ReturnType<typeof getServerDb>; sources: RetailSource[]; offers: RetailOffer[];
-    fetchOffer: (source: RetailSourceId, offer: RetailOffer) => Promise<RetailAdapterResult> }
+    fetchOffer: (source: RetailSourceId, offer: RetailOffer) => Promise<RetailAdapterResult> },
+  resumeRunId?: string
 ): Promise<RetailCollectionRun> {
   if (!fixture) await initializeRetailCatalog();
   const db = fixture?.db ?? getServerDb();
   const sources = new Map((fixture?.sources ?? [...memSources.values()]).map(source => [source.id, { ...source }]));
   const offers = fixture?.offers ?? [...memOffers.values()];
 
+  if (resumeRunId !== undefined && !/^run-[a-zA-Z0-9-]{1,100}$/.test(resumeRunId)) {
+    throw new RetailCollectionError(400, 'Invalid refresh run ID.');
+  }
+  const retailers: RetailSourceId[] = ['public-gr', 'kotsovolos-gr', 'plaisio-gr'];
+  const defaultPlan = retailers.filter(id => sources.get(id)?.enabled).flatMap(id => offers.filter(offer => offer.retailerId === id && offer.status === 'ACTIVE' && !offer.sellerId)
+    .sort((x, y) => x.id.localeCompare(y.id)).slice(0, 5).map(offer => offer.id));
   const runId = 'run-' + randomUUID();
   const startedAt = new Date().toISOString();
   const startTime = Date.now();
 
   const runRecord: RetailCollectionRun = {
-    id: runId, scope: 'ALL_SOURCES_PRICE_REFRESH', skippedRecords: 0, reviewRequiredRecords: 0, failedOrDeniedOperations: 0,
+    id: runId, refreshOfferIds: defaultPlan, finishedOfferIds: [], continuationOf: resumeRunId, scope: 'ALL_SOURCES_PRICE_REFRESH', skippedRecords: 0, reviewRequiredRecords: 0, failedOrDeniedOperations: 0,
     startedAt,
     status: 'RUNNING',
     retailers: {},
@@ -436,7 +443,7 @@ export async function executeRetailCollection(
   const gate = db.collection('retailCollectionLocks').doc('plaisio-gr');
   const owner = randomUUID();
   const deadline = startTime + 55_000;
-  await db.runTransaction(async tx => {
+  const refreshPlan = await db.runTransaction(async tx => {
     const lock = await tx.get(gate);
     const now = lock.readTime.toMillis();
     if (lock.get('kind') === 'legacy' || (lock.get('expiresAt') ?? 0) > now) {
@@ -444,13 +451,28 @@ export async function executeRetailCollection(
     }
     const expiredId = lock.get('runId') as string | undefined;
     const expired = expiredId ? await tx.get(db.collection('retailCollectionRuns').doc(expiredId)) : undefined;
+    const resume = resumeRunId && (expired?.id === resumeRunId ? expired : await tx.get(db.collection('retailCollectionRuns').doc(resumeRunId)));
+    let plan = defaultPlan;
+    if (resumeRunId) {
+      const previous = resume && resume.data() as RetailCollectionRun | undefined;
+      const expiredOwner = previous && lock.get('runId') === resumeRunId && previous.status === 'RUNNING';
+      if (!previous || previous.scope !== 'ALL_SOURCES_PRICE_REFRESH' || !previous.refreshOfferIds ||
+          previous.continuedBy || (!expiredOwner && !['TIMED_OUT', 'PARTIAL', 'FAILED'].includes(previous.status))) {
+        throw new RetailCollectionError(409, 'This refresh run has no available continuation.');
+      }
+      const finished = new Set(previous.finishedOfferIds ?? []);
+      plan = previous.refreshOfferIds.filter(id => !finished.has(id));
+      if (!plan.length || plan.length > 15) throw new RetailCollectionError(409, 'No unfinished offers are available.');
+      tx.update(db.collection('retailCollectionRuns').doc(resumeRunId), { continuedBy: runId });
+    }
     if (expired?.get('status') === 'RUNNING') tx.update(expired.ref, {
       status: 'TIMED_OUT', completedAt: lock.readTime.toDate().toISOString(),
       durationMs: Math.max(0, now - Date.parse(expired.get('startedAt'))),
       errorSummary: 'Collection lease expired.',
     });
-    tx.create(runRef, runRecord);
+    tx.create(runRef, cleanServerData({ ...runRecord, refreshOfferIds: plan, workerLeaseExpiresAt: now + 60_000 }));
     tx.set(gate, { kind: 'refresh', owner, runId: runRecord.id, expiresAt: now + 60_000 });
+    return plan;
   }, { maxAttempts: 3 });
   const assertOwner = async (tx: Transaction) => {
     const lock = await tx.get(gate);
@@ -459,7 +481,8 @@ export async function executeRetailCollection(
     }
     return lock;
   };
-  const retailers: RetailSourceId[] = ['public-gr', 'kotsovolos-gr', 'plaisio-gr'];
+  runRecord.refreshOfferIds = refreshPlan;
+  const pendingIds = new Set(refreshPlan);
   let totalLiveCollected = 0;
   let totalNewObs = 0;
   let blockedRetailersCount = 0;
@@ -486,7 +509,7 @@ export async function executeRetailCollection(
     let retailerError: string | undefined;
     let retailerStatus: 'SUCCESS' | 'PARTIAL' | 'FAILED' | 'REQUIRES_AUTHORIZATION' | 'ACCESS_BLOCKED' | 'UNSUPPORTED' = 'SUCCESS';
 
-    const targetOffers = offers.filter((o) => o.retailerId === rId && o.status === 'ACTIVE' && !o.sellerId).slice(0, 5);
+    const targetOffers = offers.filter(o => pendingIds.has(o.id) && o.retailerId === rId && o.status === 'ACTIVE' && !o.sellerId);
 
 
     for (const offer of targetOffers) {
@@ -539,7 +562,8 @@ export async function executeRetailCollection(
             const [currentRun, configured] = await tx.getAll(runRef, db.collection('retailSources').doc(rId));
             if (configured.get('enabled') === false) throw new Error('Retailer disabled before observation commit.');
             return change => {
-              tx.update(runRef, { totalCollected: (currentRun.get('totalCollected') ?? 0) + 1 });
+              tx.update(runRef, { totalCollected: (currentRun.get('totalCollected') ?? 0) + 1,
+                finishedOfferIds: [...(currentRun.get('finishedOfferIds') ?? []), offer.id] });
               if (configured.exists && change.recordedAt > (configured.get('lastCommittedObservationAt') ?? '')) {
                 tx.update(configured.ref, { lastCommittedObservationAt: change.recordedAt, lastSuccessfulCollectionAt: change.recordedAt });
               }
@@ -547,6 +571,7 @@ export async function executeRetailCollection(
           });
           if (saved) {
             itemsCollected++;
+            runRecord.finishedOfferIds!.push(offer.id);
             latestCommitted = recordedAt;
             if (saved.created) totalNewObs++;
             if (!fixture) {

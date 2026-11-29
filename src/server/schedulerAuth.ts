@@ -232,3 +232,19 @@ export async function requireSchedulerAuth(
     return;
   }
 }
+
+/** Retail automation requires the configured scheduler identity. Manual routes have separate authorization. */
+export async function requireRetailSchedulerAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const header = req.headers.authorization;
+  const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) { res.status(401).json({ error: 'Scheduler bearer token required.' }); return; }
+  try {
+    const identity = await verifySchedulerOidcToken(token);
+    Object.assign(req, { schedulerIdentity: identity, authenticatedRole: 'SCHEDULER_SERVICE_ACCOUNT' });
+  } catch (error) {
+    const configuration = error instanceof Error && error.message.startsWith('CONFIGURATION_ERROR');
+    res.status(configuration ? 503 : 403).json({ error: configuration ? 'Scheduler identity is not configured.' : 'Scheduler identity rejected.' });
+    return;
+  }
+  next();
+}

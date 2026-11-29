@@ -95,7 +95,7 @@ export class CrawlerDriver {
       const res = await fetch(url, {
         signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
         headers: PLAISIO_REQUEST_HEADERS,
-        redirect: 'follow',
+        redirect: signal ? 'error' : 'follow',
       });
 
       const durationMs = Date.now() - startTime;

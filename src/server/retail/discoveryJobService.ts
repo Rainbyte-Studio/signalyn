@@ -74,7 +74,7 @@ export async function createDiscoveryJob(
       source.categoryEndpoints?.[category]?.enabled === false)) {
     throw new RetailCollectionError(400, 'Discovery requires supported, enabled categories.');
   }
-  const maxPagesPerCategory = bounded(options.maxPages, 2, 1, 2);
+  const maxPagesPerCategory = bounded(options.maxPages, 2, 1, 10);
   const key = options.triggeredBy === 'SCHEDULED' ? getAthensCurrentDateString() + '-scheduled' : randomUUID();
   const jobRef = db.collection('retailDiscoveryJobs').doc('job-' + retailerId + '-' + key);
   const queueRef = queue(db, retailerId);
@@ -124,7 +124,7 @@ export async function executeDiscoveryJobStep(jobId: string, dependencies: Disco
     if (!job) throw new RetailCollectionError(404, 'Discovery job not found.');
     const state = execution(job);
     const now = snapshot.readTime.toMillis();
-    if (!ACTIVE_STATES.has(job.status) || (state.retryAt ?? 0) > now) return { job, acquired: false };
+    if (!ACTIVE_STATES.has(job.status) || Math.max(state.retryAt ?? 0, state.nextRequestAt ?? 0) > now) return { job, acquired: false };
     const pointer = await tx.get(queue(db, job.retailerId));
     const lock = await tx.get(gate);
     const source = await tx.get(db.collection('retailSources').doc(job.retailerId));
@@ -173,6 +173,9 @@ export async function executeDiscoveryJobStep(jobId: string, dependencies: Disco
   let summary: CategoryCrawlSummary | undefined;
   let message: string | undefined;
   let skipped = 0;
+  const priorCommittedCount = execution(job).committedOfferIds.length;
+  let pagesLimit = job.options.maxPagesPerCategory;
+  let spacingMs = 0;
   let previews: RetailDiscoveryJob['previewItems'] = [];
   try {
     const source = await readDiscoverySource(db, job.retailerId, dependencies.source);
@@ -180,11 +183,14 @@ export async function executeDiscoveryJobStep(jobId: string, dependencies: Disco
     if (!source?.enabled || endpoint?.enabled === false) errorClass = 'DISABLED';
     else if (!endpoint?.url) errorClass = 'CONFIGURATION';
     else {
+      pagesLimit = Math.max(1, Math.min(pagesLimit, endpoint.maxPagesPerRun ?? 10, 10));
+      const delaySeconds = Math.max(job.options.requestDelaySeconds, source.requestDelaySeconds ?? 0,
+        Math.ceil(60 / (source.rateLimitRpm || 20)));
+      spacingMs = delaySeconds * 1000;
       summary = await (dependencies.crawl ?? CategoryCrawler.crawlCategory)(job.retailerId, category, endpoint.url, {
-        maxPages: Math.min(job.options.maxPagesPerCategory, endpoint.maxPagesPerRun ?? 2, 2),
+        maxPages: 1, cursor: execution(job).cursor,
         maxProducts: Math.min(job.options.maxProductsPerCategory, endpoint.maxProductsPerRun ?? 50, 50),
-        requestDelaySeconds: Math.max(job.options.requestDelaySeconds, source.requestDelaySeconds ?? 0,
-          Math.ceil(60 / (source.rateLimitRpm || 20))),
+        requestDelaySeconds: delaySeconds,
         timeoutSeconds: Math.min(job.options.timeoutSeconds, 8),
         strategy: job.strategy === 'BROWSER_AUTOMATION' ? 'STATIC_FETCH' : job.strategy, signal,
       });
@@ -231,11 +237,18 @@ export async function executeDiscoveryJobStep(jobId: string, dependencies: Disco
   return db.runTransaction(async tx => {
     const { current, state, now } = await fenced(tx);
     const time = now.toMillis();
+    const nextCursor = !errorClass ? summary?.nextCursor : undefined;
+    const categoryUnits = (state.categoryUnits ?? 0) + 1;
+    const continueCategory = !!nextCursor && nextCursor.page <= pagesLimit && categoryUnits < 20;
+    if (nextCursor && !continueCategory) {
+      errorClass = 'PAGINATION_LIMIT';
+      message = 'Discovery stopped at the configured category limit with listing data remaining.';
+    }
     const retryable = ['RATE_LIMITED', 'SERVER_ERROR', 'TIMEOUT', 'NETWORK', 'PERSISTENCE'].includes(errorClass ?? '');
     const denied = ['AUTH_REQUIRED', 'HTTP_401', 'HTTP_403', 'DISABLED'].includes(errorClass ?? '');
     const retry = retryable && state.checkpointAttempts < MAX_ATTEMPTS;
-    const nextIndex = retry ? checkpoint : checkpoint + 1;
-    current.progress.pagesCrawled += summary?.pagesCrawled ?? 0;
+    const nextIndex = retry || continueCategory ? checkpoint : checkpoint + 1;
+    if (!retry && !state.cursor?.offset) current.progress.pagesCrawled += summary?.pagesCrawled ?? 0;
     current.progress.failedPages += Math.max(summary?.failedPages ?? 0, Number(!!errorClass));
     if (!retry) current.progress.productsDiscovered += summary?.products.length ?? 0;
     const previewBySku = new Map([...current.previewItems, ...previews].map(item => [item.retailerSku, item]));
@@ -243,15 +256,19 @@ export async function executeDiscoveryJobStep(jobId: string, dependencies: Disco
     current.durationMs += Date.now() - started;
     current.execution = { ...state, owner: undefined, expiresAt: undefined, errorClass,
       retryAt: retry ? time + Math.max((summary?.retryAfterMs ?? 0), 1000 * 2 ** state.checkpointAttempts) : undefined,
+      cursor: retry ? state.cursor : continueCategory ? nextCursor : undefined,
+      categoryUnits: retry ? state.categoryUnits : continueCategory ? categoryUnits : 0,
+      nextRequestAt: continueCategory ? time + spacingMs : undefined,
       checkpoint: nextIndex, checkpointAttempts: retry ? state.checkpointAttempts : 0,
       committedOfferIds: retry ? state.committedOfferIds : [],
-      lastSuccessfulCheckpoint: !errorClass ? checkpoint : state.lastSuccessfulCheckpoint,
+      lastSuccessfulCheckpoint: !errorClass && !continueCategory ? checkpoint : state.lastSuccessfulCheckpoint,
       failedCheckpoints: (state.failedCheckpoints ?? 0) + Number(!retry && !!errorClass),
-      skipped: (state.skipped ?? 0) + (retry ? 0 : Math.max(0, skipped - state.committedOfferIds.length)),
+      skipped: (state.skipped ?? 0) + (retry ? 0 : Math.max(0, skipped - priorCommittedCount)),
     };
     current.errorSummary = errorClass ? (message ?? errorClass).slice(0, 500) : undefined;
     if (current.errorSummary) current.errors = [...current.errors, current.errorSummary].slice(-20);
     current.progress.currentCategory = current.categories[nextIndex];
+    current.progress.currentPage = continueCategory ? nextCursor?.page ?? 0 : 0;
     current.status = denied ? (current.progress.offersUpdated ? 'PARTIAL' : 'ACCESS_BLOCKED')
       : retry ? 'RETRY_PENDING' : nextIndex < current.categories.length ? 'QUEUED'
       : current.execution.failedCheckpoints ? (current.progress.offersUpdated ? 'PARTIAL' : 'FAILED')
@@ -285,7 +302,7 @@ export async function advanceQueuedRetailDiscovery(retailers: readonly RetailSou
     const id = pointer.get('jobId') as string | undefined;
     if (!id) continue;
     const job = (await db.collection('retailDiscoveryJobs').doc(id).get()).data() as RetailDiscoveryJob | undefined;
-    if (!job || !ACTIVE_STATES.has(job.status) || (job.execution?.retryAt ?? 0) > Date.now() ||
+    if (!job || !ACTIVE_STATES.has(job.status) || Math.max(job.execution?.retryAt ?? 0, job.execution?.nextRequestAt ?? 0) > Date.now() ||
         (job.execution?.expiresAt ?? 0) > Date.now()) continue;
     const source = await db.collection('retailSources').doc(job.retailerId).get();
     if ((source.get('collectionRetryNotBefore') ?? 0) > Date.now()) continue;

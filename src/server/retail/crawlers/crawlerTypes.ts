@@ -1,3 +1,4 @@
+import type { RetailDiscoveryCursor } from '../../../types/retailPrice';
 /**
  * Signalyn Retail Price Intelligence - Crawler Types (Phase P1.0)
  * 
@@ -19,6 +20,7 @@ export interface CrawlOptions {
   timeoutSeconds: number;
   strategy: RetailCrawlerStrategy;
   signal?: AbortSignal;
+  cursor?: RetailDiscoveryCursor;
   simulatedPages?: Record<number, string>; // For offline/unit test execution
 }
 
@@ -79,6 +81,7 @@ export interface CategoryCrawlSummary {
   failureClass?: string;
   httpStatus?: number;
   retryAfterMs?: number;
+  nextCursor?: RetailDiscoveryCursor;
   pagesCrawled: number;
   totalProductsExtracted: number;
   uniqueSkusExtracted: number;

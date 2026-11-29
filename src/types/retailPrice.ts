@@ -312,6 +312,11 @@ export interface RetailCollectionRun {
   totalCollected: number;
   newObservations: number;
   scope?: 'ALL_SOURCES_PRICE_REFRESH' | 'TARGETED_PRICE_REFRESH';
+  refreshOfferIds?: string[];
+  finishedOfferIds?: string[];
+  continuationOf?: string;
+  continuedBy?: string;
+  workerLeaseExpiresAt?: number;
   skippedRecords?: number;
   reviewRequiredRecords?: number;
   failedOrDeniedOperations?: number;
@@ -479,6 +484,8 @@ export interface DiscoveredProductItem {
 
 export type RetailCrawlerStrategy = 'AUTO' | 'STATIC_FETCH' | 'DYNAMIC_STATE' | 'BROWSER_AUTOMATION';
 
+export interface RetailDiscoveryCursor { url: string; page: number; offset: number; signature?: string }
+
 export interface RetailDiscoveryJob {
   id: string; // e.g. "job-plaisio-1740000000000"
   retailerId: RetailSourceId;
@@ -486,6 +493,7 @@ export interface RetailDiscoveryJob {
   status: 'QUEUED' | 'RUNNING' | 'RETRY_PENDING' | 'COMPLETED' | 'PARTIAL' | 'FAILED' | 'ACCESS_BLOCKED' | 'ABORTED';
   execution?: { attempts: number; checkpoint: number; checkpointAttempts: number; committedOfferIds: string[];
     owner?: string; expiresAt?: number; retryAt?: number; lastSuccessfulCheckpoint?: number; errorClass?: string;
+    cursor?: RetailDiscoveryCursor; categoryUnits?: number; nextRequestAt?: number;
     skipped?: number; reviews?: number; failedCheckpoints?: number; lastCommittedObservationAt?: string };
   strategy: RetailCrawlerStrategy;
   startedAt: string;

@@ -111,7 +111,7 @@ import {
   getPipelineStatus,
 } from './src/server/dailyPipelineOrchestrator';
 import { getPipelineLeaseStatus } from './src/server/pipelineLease';
-import { requireSchedulerAuth } from './src/server/schedulerAuth';
+import { requireRetailSchedulerAuth, requireSchedulerAuth } from './src/server/schedulerAuth';
 import {
   evaluateStartupSchedulerPolicy,
   evaluateStartupServiceHydrationGate,
@@ -1767,12 +1767,13 @@ async function startServer() {
   app.post('/api/retail/collect', requireAdminOrAuthorizedClient, async (req, res) => {
     try {
       const body = req.body;
-      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1) {
-        res.status(400).json({ error: 'Specify retailerId or explicitly request scope "all".' });
+      if (!body || typeof body !== 'object' || Array.isArray(body) || !(Object.keys(body).length === 1 ||
+          (body.scope === 'all' && Object.keys(body).length === 2 && typeof body.resumeRunId === 'string'))) {
+        res.status(400).json({ error: 'Specify retailerId or explicitly request scope "all" with an optional resumeRunId.' });
         return;
       }
       const run = body.scope === 'all'
-        ? await executeRetailCollection('MANUAL')
+        ? await executeRetailCollection('MANUAL', undefined, body.resumeRunId)
         : await collectTargetedRetailer(body.retailerId, req.get('Idempotency-Key'));
       res.json({ success: true, run });
     } catch (err: unknown) {
@@ -2300,13 +2301,16 @@ async function startServer() {
   });
 
   // A separately approved scheduler invocation can advance one checkpoint without a browser.
-  app.post('/api/retail/schedule/continue', requireSchedulerAuth, async (_req, res) => {
+  app.post('/api/retail/schedule/continue', requireRetailSchedulerAuth, async (_req, res) => {
     try {
       const config = await getRetailScheduleConfig(true);
       if (!config.enabled || !config.approvedByAdmin || config.status !== 'ENABLED_ACTIVE') {
         return res.status(403).json({ success: false, status: 'SKIPPED_NOT_APPROVED' });
       }
-      const job = await advanceQueuedRetailDiscovery(config.targetRetailers.filter(id => DISCOVERY_RETAILERS.includes(id)));
+      if (!config.targetRetailers.length || !config.targetRetailers.every(id => DISCOVERY_RETAILERS.includes(id))) {
+        return res.status(400).json({ success: false, error: 'Schedule contains an unsupported retailer selection.' });
+      }
+      const job = await advanceQueuedRetailDiscovery(config.targetRetailers);
       return res.json({ success: true, status: job ? job.status : 'NO_DUE_JOB', job });
     } catch (error) {
       return res.status(error instanceof RetailCollectionError ? error.statusCode : 500)
@@ -2315,7 +2319,7 @@ async function startServer() {
   });
 
   // Cloud Scheduler Dedicated Daily Run Endpoint (Protected by requireSchedulerAuth)
-  app.post('/api/retail/schedule/daily-run', requireSchedulerAuth, async (req, res) => {
+  app.post('/api/retail/schedule/daily-run', requireRetailSchedulerAuth, async (req, res) => {
     try {
       const config = await getRetailScheduleConfig(true);
       if (!config.enabled || !config.approvedByAdmin || config.status !== 'ENABLED_ACTIVE') {

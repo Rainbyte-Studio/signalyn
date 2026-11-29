@@ -1151,6 +1151,7 @@ export const RetailSourcesSettings: React.FC = () => {
                     <p className="text-xs text-slate-300">
                       Checkpoint {activeDiscoveryJob.execution.checkpoint} of {activeDiscoveryJob.categories.length}
                       {' · '}{activeDiscoveryJob.execution.attempts} attempts
+                      {activeDiscoveryJob.execution.cursor && <> · Page {activeDiscoveryJob.execution.cursor.page}</>}
                       {activeDiscoveryJob.execution.retryAt && <> · Retry after {new Date(activeDiscoveryJob.execution.retryAt).toLocaleString()}</>}
                       {activeDiscoveryJob.execution.lastCommittedObservationAt && <> · Last committed {new Date(activeDiscoveryJob.execution.lastCommittedObservationAt).toLocaleString()}</>}
                     </p>
