@@ -1047,6 +1047,7 @@ export function resolveRetailerOperationalStatus(params: {
 
   const lastFailedAt = source?.lastHistoricalErrorAt || null;
   const lastAttemptedAt =
+    source?.lastCollectionAttemptAt ||
     source?.lastAttemptedAt ||
     source?.lastAttemptAt ||
     effectiveLastCollectionAt ||
@@ -1064,7 +1065,7 @@ export function resolveRetailerOperationalStatus(params: {
   };
 
   // Dimension 5: Freshness
-  const effectiveCollectionMs = safeParseTimestampMs(effectiveLastCollectionAt);
+  const effectiveCollectionMs = safeParseTimestampMs(source?.lastCommittedObservationAt || latestLiveOfferObservedAt || effectiveLastCollectionAt);
   const observationAgeHours =
     effectiveCollectionMs !== null
       ? Math.max(0, Math.round(((nowMs - effectiveCollectionMs) / 3_600_000) * 10) / 10)
@@ -1078,7 +1079,8 @@ export function resolveRetailerOperationalStatus(params: {
       : 'STALE';
 
   // Dimension 2: Connectivity
-  const lastHttpStatus = source?.lastHttpStatus ?? coverage?.lastHttpStatus;
+  const lastHttpStatus = (source?.lastCollectionAttemptAt ?? '') > (source?.lastCheckedAt ?? '')
+    ? source?.lastCollectionHttpStatus ?? undefined : source?.lastHttpStatus ?? coverage?.lastHttpStatus;
   const explicitlyBlocked =
     source?.status === 'ACCESS_BLOCKED' ||
     source?.status === 'REQUIRES_AUTHORIZATION' ||
@@ -1090,11 +1092,7 @@ export function resolveRetailerOperationalStatus(params: {
   const connectivityDimension: RetailerConnectivityDimension = explicitlyBlocked
     ? 'BLOCKED'
     : lastHttpStatus === 200 ||
-      source?.status === 'ACTIVE' ||
-      source?.readinessState === 'LIVE_READY' ||
-      coverage?.connectivityStatus === 'OPERATIONAL' ||
-      liveOffersCount > 0 ||
-      validCategoriesCount > 0
+      coverage?.connectivityStatus === 'OPERATIONAL'
     ? 'REACHABLE'
     : 'UNKNOWN';
 
@@ -1286,9 +1284,11 @@ export function resolveRetailerOperationalStatus(params: {
 
   // Case 2: Currently WAF Blocked (HTTP 403 / ACCESS_BLOCKED and 0 live offers)
   if (explicitlyBlocked) {
-    const httpBadgeLabel = 'HTTP 403 Blocked';
-    const statusHeadline = 'Blocked by Perimeter WAF (HTTP 403)';
-    const matrixColumnBadgeLabel = '(403 WAF)';
+    const deniedStatus = source?.lastCollectionErrorClass === 'HTTP_401' ? 401
+      : source?.lastCollectionErrorClass === 'HTTP_403' ? 403 : lastHttpStatus;
+    const httpBadgeLabel = deniedStatus === 403 ? 'HTTP 403 Blocked' : deniedStatus === 401 ? 'HTTP 401' : 'Access blocked';
+    const statusHeadline = deniedStatus === 403 ? 'Blocked by Perimeter WAF (HTTP 403)' : 'Retailer authorization required';
+    const matrixColumnBadgeLabel = deniedStatus === 403 ? '(403 WAF)' : '(Access blocked)';
     return {
       retailerId,
       retailerName,
@@ -1297,10 +1297,10 @@ export function resolveRetailerOperationalStatus(params: {
       connectivityDimension: 'BLOCKED',
       collectionDimension,
       inventoryDimension,
-      freshnessDimension: 'UNKNOWN',
+      freshnessDimension,
       observationAgeHours,
       freshnessThresholdHours,
-      hasHistoricalLiveInventory: false,
+      hasHistoricalLiveInventory,
       isCurrentlyLiveActive: false,
       operationalState: 'WAF_BLOCKED',
       state: 'WAF_BLOCKED',
@@ -1313,8 +1313,8 @@ export function resolveRetailerOperationalStatus(params: {
       matrixColumnBadgeLabel,
       columnHeaderBadge: matrixColumnBadgeLabel,
       matrixColumnBadgeTone: 'amber',
-      liveVerifiedOffersCount: 0,
-      liveOffersCount: 0,
+      liveVerifiedOffersCount: liveOffersCount,
+      liveOffersCount,
       seededPilotOffersCount: pilotOffersCount,
       pilotOffersCount,
       validCategoriesCount,
@@ -1322,7 +1322,7 @@ export function resolveRetailerOperationalStatus(params: {
       blockedCategoriesCount,
       totalCategoriesCount,
       categoryValidationSummaryLabel,
-      lastVerifiedCollectionAt: null,
+      lastVerifiedCollectionAt: effectiveLastCollectionAt,
       historicalProbeNote: rawHistoricalNote,
       formattedHistoricalProbeNote,
     };

@@ -102,6 +102,7 @@ export async function collectTargetedRetailer(
     if (!source.exists || source.get('enabled') === false) {
       throw new RetailCollectionError(409, 'Plaisio must have an enabled Firestore source.');
     }
+    if ((source.get('collectionRetryNotBefore') ?? 0) > now) throw new RetailCollectionError(429, 'Retailer retry window is still active.');
     const expiredId = lock.get('runId');
     const expired = expiredId ? await tx.get(runs.doc(expiredId)) : undefined;
     const expiredRun = expired?.data() as RetailCollectionRun | undefined;
@@ -109,7 +110,7 @@ export async function collectTargetedRetailer(
       tx.set(expired.ref, finish(expiredRun, 'TIMED_OUT', now));
     }
     const run: RetailCollectionRun = {
-      id: runRef.id, startedAt: new Date(now).toISOString(), status: 'RUNNING',
+      id: runRef.id, scope: 'TARGETED_PRICE_REFRESH', skippedRecords: 0, reviewRequiredRecords: 0, failedOrDeniedOperations: 0, startedAt: new Date(now).toISOString(), status: 'RUNNING',
       retailers: {}, totalAttempted: 0, totalCollected: 0, newObservations: 0, durationMs: 0, triggeredBy: 'MANUAL',
     };
     tx.set(runRef, run);
@@ -127,6 +128,7 @@ export async function collectTargetedRetailer(
   const observations: Array<{ offer: RetailOffer; revision?: Timestamp; live: LiveOffer; at: string }> = [];
   let error: string | undefined;
   let blocked = false;
+  let retryAfterMs: number | undefined;
   let httpStatus: number | undefined;
   try {
     const targets = await db.collection('retailOffers')
@@ -136,6 +138,7 @@ export async function collectTargetedRetailer(
       if (outOfTime()) break;
       const offer = doc.data() as RetailOffer;
       run.totalAttempted++;
+      if (!offer.canonicalProductId) run.reviewRequiredRecords = (run.reviewRequiredRecords ?? 0) + 1;
       if (offer.id !== doc.id || offer.retailerId !== RETAILER || !offer.retailerSku ||
           offer.sellerId || offer.retailerSku.includes('/') || offer.retailerSku === 'unknown-sku' || !isPlaisioUrl(offer.url)) {
         error = 'An existing offer has an invalid Plaisio identity or URL.';
@@ -155,6 +158,7 @@ export async function collectTargetedRetailer(
         error = result.error || 'Plaisio denied collection access.';
         break;
       }
+      if (httpStatus === 429) { retryAfterMs = result.retryAfterMs ?? 2000; error = 'Plaisio rate limit; stop this run.'; break; }
       const live = result.offers.find((item) => item.retailerSku === offer.retailerSku);
       if (!result.success || result.retailerId !== RETAILER || !live || live.currency !== 'EUR' ||
           typeof live.priceCents !== 'number' || !Number.isSafeInteger(live.priceCents) || live.priceCents <= 0) {
@@ -228,13 +232,17 @@ export async function collectTargetedRetailer(
       if (!history) result.newObservations++;
       if (at > latest) latest = at;
     }
-    if (latest && latest > (source.get('lastSuccessfulCollectionAt') || '')) {
-      tx.update(sourceRef, { lastSuccessfulCollectionAt: latest });
-    }
+    if (source.exists) tx.update(sourceRef, {
+      ...(latest && latest > (source.get('lastSuccessfulCollectionAt') || '')
+        ? { lastSuccessfulCollectionAt: latest, lastCommittedObservationAt: latest } : {}),
+      lastCollectionAttemptAt: new Date(now).toISOString(), lastCollectionHttpStatus: httpStatus ?? null,
+      ...(retryAfterMs !== undefined ? { collectionRetryNotBefore: now + retryAfterMs } : {}),
+      lastCollectionErrorClass: httpStatus === 429 ? 'RATE_LIMITED' : blocked ? (httpStatus ? 'HTTP_' + httpStatus : 'AUTH_REQUIRED') : error ? 'COLLECTION_INCOMPLETE' : null });
     const summary = rejected ? 'Some Plaisio offers changed or conflicted before persistence.' : error;
     const status = result.totalCollected ? (summary ? 'PARTIAL' : 'SUCCESS') : blocked ? 'ACCESS_BLOCKED' : 'FAILED';
     result.retailers = { [RETAILER]: { status, itemsAttempted: result.totalAttempted, itemsCollected: result.totalCollected, httpStatus, error: summary } };
     result.errorSummary = summary;
+    result.failedOrDeniedOperations = result.totalAttempted - result.totalCollected;
     const finished = finish(result, status, now);
     tx.set(runRef, cleanServerData(finished));
     tx.delete(lockRef);

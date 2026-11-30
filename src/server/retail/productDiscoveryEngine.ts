@@ -119,7 +119,8 @@ export async function ingestDiscoveredProducts(
   retailerId: RetailSourceId,
   category: RetailCategory,
   records: ExtractedProductRecord[],
-  db = getServerDb()
+  db = getServerDb(),
+  fence?: NonNullable<Parameters<typeof persistRetailObservation>[2]>['fence']
 ): Promise<IngestionResult> {
   const timestamp = new Date().toISOString();
   const dateAthens = getAthensCurrentDateString(new Date(timestamp));
@@ -136,6 +137,7 @@ export async function ingestDiscoveredProducts(
   let pricesChanged = 0;
   let reviewsCreated = 0;
   const previewItems: DiscoveredProductItem[] = [];
+  const committedPreviewSkus = new Set<string>();
 
   const pendingProducts: RetailProduct[] = [];
   const pendingOffers: RetailOffer[] = [];
@@ -345,10 +347,11 @@ export async function ingestDiscoveredProducts(
       const candidate = offer.canonicalProductId ?? review?.candidateProductId;
       const saved = await persistRetailObservation(offer, pendingHistory[index], {
         product: candidate ? products.get(candidate) : undefined,
-        review,
+        review, fence,
       }, db);
       if (!saved) continue;
       offersUpdated++;
+      committedPreviewSkus.add(saved.offer.retailerSku);
       if (saved.priceChanged) pricesChanged++;
       if (saved.createdReview) reviewsCreated++;
       if (saved.createdProduct && candidate) {
@@ -359,7 +362,7 @@ export async function ingestDiscoveredProducts(
       memOffers.set(saved.offer.id, saved.offer);
       memPriceHistory.set(saved.history.id, saved.history);
     }
-    if (source) {
+    if (source && !fence) {
       source.lastDiscoveryStatus = offersUpdated > 0 ? 'COMPLETED' : 'FAILED';
       source.discoveredProductsCount = (sourceDoc.get('discoveredProductsCount') as number || 0) + productsCreated;
       await sourceDoc.ref.set(cleanServerData(source), { merge: true });
@@ -376,7 +379,7 @@ export async function ingestDiscoveredProducts(
     offersUpdated,
     pricesChanged,
     reviewsCreated,
-    previewItems,
+    previewItems: fence ? previewItems.filter(item => committedPreviewSkus.has(item.retailerSku)) : previewItems,
     persistenceStatus,
     persistenceError,
   };

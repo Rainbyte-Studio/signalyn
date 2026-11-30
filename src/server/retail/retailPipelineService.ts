@@ -12,6 +12,9 @@
  */
 
 import fs from 'fs';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as wait } from 'node:timers/promises';
+import type { Transaction } from 'firebase-admin/firestore';
 import { FieldValue } from 'firebase-admin/firestore';
 import path from 'path';
 import { initializeApp as initClientApp, getApps as getClientApps, getApp as getClientApp } from 'firebase/app';
@@ -29,6 +32,7 @@ import {
   RetailDashboardStats,
   RetailProductViewItem,
   RetailSourceId,
+  RetailAdapterResult,
   RetailCategory,
 } from '../../types/retailPrice';
 import { PILOT_RETAIL_SOURCES, PILOT_PRODUCTS, PILOT_VERIFIED_OFFERS } from './pilotCatalog';
@@ -47,6 +51,7 @@ import { productVerificationStatus } from '../../services/productAuditRegistry';
 import { normalizeBrand } from './brandNormalizer';
 import type { Product } from '../../types';
 import { getRetailObservationFreshness, hasComparableRetailScope, isComparableRetailHistory, isComparableRetailOffer, retailDateDaysEarlier } from '../../utils/dataIntegrityContracts';
+import { RetailCollectionError } from './targetedCollection';
 import { getRetailSourceConfigs } from './retailSourceService';
 
 // In-memory fallback cache to guarantee responsive data serving and testability
@@ -147,7 +152,7 @@ const PILOT_BASELINE_MINUS30_DATE_ATHENS = '2025-01-19';
  */
 export async function seedPilotCatalog(
   force = false,
-  options: { persistToDisk?: boolean } = {}
+  options: { persistToDisk?: boolean; inMemoryOnly?: boolean } = {}
 ): Promise<{
   sourcesCount: number;
   productsCount: number;
@@ -318,7 +323,7 @@ export async function seedPilotCatalog(
   }
 
   // Hydrate persisted state from Firestore and local durable snapshot when not forcing a clean test reset
-  if (!force) {
+  if (!force && !options.inMemoryOnly) {
     try {
       const [fsProducts, fsOffers, fsHistory, fsReviews] = await Promise.all([
         readFirestoreCollectionFallback<RetailProduct>('retailProducts'),
@@ -344,8 +349,8 @@ export async function seedPilotCatalog(
     }
   }
 
-  // Normal catalog hydration is read-only. Persist the pilot catalog only on explicit seed.
-  if (!force) {
+  // Fixture-only construction exits before any Firestore write.
+  if (!force || options.inMemoryOnly) {
     isInitialized = true;
     return {
       sourcesCount: memSources.size,
@@ -402,16 +407,28 @@ export async function seedPilotCatalog(
  *   - Total collection run status is ACCESS_BLOCKED (or FAILED) if no live offers could be gathered.
  */
 export async function executeRetailCollection(
-  triggeredBy: 'MANUAL' | 'SCHEDULED' | 'PILOT_SEED' = 'MANUAL'
+  triggeredBy: 'MANUAL' | 'SCHEDULED' | 'PILOT_SEED' = 'MANUAL',
+  fixture?: { db: ReturnType<typeof getServerDb>; sources: RetailSource[]; offers: RetailOffer[];
+    fetchOffer: (source: RetailSourceId, offer: RetailOffer) => Promise<RetailAdapterResult> },
+  resumeRunId?: string
 ): Promise<RetailCollectionRun> {
-  await initializeRetailCatalog();
+  if (!fixture) await initializeRetailCatalog();
+  const db = fixture?.db ?? getServerDb();
+  const sources = new Map((fixture?.sources ?? [...memSources.values()]).map(source => [source.id, { ...source }]));
+  const offers = fixture?.offers ?? [...memOffers.values()];
 
-  const runId = `run-${Date.now()}`;
+  if (resumeRunId !== undefined && !/^run-[a-zA-Z0-9-]{1,100}$/.test(resumeRunId)) {
+    throw new RetailCollectionError(400, 'Invalid refresh run ID.');
+  }
+  const retailers: RetailSourceId[] = ['public-gr', 'kotsovolos-gr', 'plaisio-gr'];
+  const defaultPlan = retailers.filter(id => sources.get(id)?.enabled).flatMap(id => offers.filter(offer => offer.retailerId === id && offer.status === 'ACTIVE' && !offer.sellerId)
+    .sort((x, y) => x.id.localeCompare(y.id)).slice(0, 5).map(offer => offer.id));
+  const runId = 'run-' + randomUUID();
   const startedAt = new Date().toISOString();
   const startTime = Date.now();
 
   const runRecord: RetailCollectionRun = {
-    id: runId,
+    id: runId, refreshOfferIds: defaultPlan, finishedOfferIds: [], continuationOf: resumeRunId, scope: 'ALL_SOURCES_PRICE_REFRESH', skippedRecords: 0, reviewRequiredRecords: 0, failedOrDeniedOperations: 0,
     startedAt,
     status: 'RUNNING',
     retailers: {},
@@ -422,38 +439,91 @@ export async function executeRetailCollection(
     triggeredBy,
   };
 
-  const retailers: RetailSourceId[] = ['public-gr', 'kotsovolos-gr', 'plaisio-gr'];
+  const runRef = db.collection('retailCollectionRuns').doc(runRecord.id);
+  const gate = db.collection('retailCollectionLocks').doc('plaisio-gr');
+  const owner = randomUUID();
+  const deadline = startTime + 55_000;
+  const refreshPlan = await db.runTransaction(async tx => {
+    const lock = await tx.get(gate);
+    const now = lock.readTime.toMillis();
+    if (lock.get('kind') === 'legacy' || (lock.get('expiresAt') ?? 0) > now) {
+      throw new RetailCollectionError(409, 'Another retail worker is active.');
+    }
+    const expiredId = lock.get('runId') as string | undefined;
+    const expired = expiredId ? await tx.get(db.collection('retailCollectionRuns').doc(expiredId)) : undefined;
+    const resume = resumeRunId && (expired?.id === resumeRunId ? expired : await tx.get(db.collection('retailCollectionRuns').doc(resumeRunId)));
+    let plan = defaultPlan;
+    if (resumeRunId) {
+      const previous = resume && resume.data() as RetailCollectionRun | undefined;
+      const expiredOwner = previous && lock.get('runId') === resumeRunId && previous.status === 'RUNNING';
+      if (!previous || previous.scope !== 'ALL_SOURCES_PRICE_REFRESH' || !previous.refreshOfferIds ||
+          previous.continuedBy || (!expiredOwner && !['TIMED_OUT', 'PARTIAL', 'FAILED'].includes(previous.status))) {
+        throw new RetailCollectionError(409, 'This refresh run has no available continuation.');
+      }
+      const finished = new Set(previous.finishedOfferIds ?? []);
+      plan = previous.refreshOfferIds.filter(id => !finished.has(id));
+      if (!plan.length || plan.length > 15) throw new RetailCollectionError(409, 'No unfinished offers are available.');
+      tx.update(db.collection('retailCollectionRuns').doc(resumeRunId), { continuedBy: runId });
+    }
+    if (expired?.get('status') === 'RUNNING') tx.update(expired.ref, {
+      status: 'TIMED_OUT', completedAt: lock.readTime.toDate().toISOString(),
+      durationMs: Math.max(0, now - Date.parse(expired.get('startedAt'))),
+      errorSummary: 'Collection lease expired.',
+    });
+    tx.create(runRef, cleanServerData({ ...runRecord, refreshOfferIds: plan, workerLeaseExpiresAt: now + 60_000 }));
+    tx.set(gate, { kind: 'refresh', owner, runId: runRecord.id, expiresAt: now + 60_000 });
+    return plan;
+  }, { maxAttempts: 3 });
+  const assertOwner = async (tx: Transaction) => {
+    const lock = await tx.get(gate);
+    if (lock.get('owner') !== owner || lock.get('expiresAt') <= lock.readTime.toMillis()) {
+      throw new RetailCollectionError(409, 'The refresh lease expired.');
+    }
+    return lock;
+  };
+  runRecord.refreshOfferIds = refreshPlan;
+  const pendingIds = new Set(refreshPlan);
   let totalLiveCollected = 0;
   let totalNewObs = 0;
   let blockedRetailersCount = 0;
 
   for (const rId of retailers) {
-    const retailerSource = memSources.get(rId);
+    const retailerSource = sources.get(rId);
 
     // Skip disabled retailers
-    if (retailerSource && retailerSource.enabled === false) {
+    if (!retailerSource || retailerSource.enabled === false || (retailerSource.collectionRetryNotBefore ?? 0) > Date.now()) {
       runRecord.retailers[rId] = {
         status: 'UNSUPPORTED',
         itemsAttempted: 0,
         itemsCollected: 0,
-        error: 'Retailer collector disabled in settings.',
+        error: 'Retailer is disabled, unavailable, or in a retry window.',
       };
       continue;
     }
 
     let itemsAttempted = 0;
     let itemsCollected = 0;
-    let lastHttpStatus = 200;
+    let lastHttpStatus: number | undefined;
+    let latestCommitted: string | undefined;
+    let failureClass: string | undefined;
     let retailerError: string | undefined;
     let retailerStatus: 'SUCCESS' | 'PARTIAL' | 'FAILED' | 'REQUIRES_AUTHORIZATION' | 'ACCESS_BLOCKED' | 'UNSUPPORTED' = 'SUCCESS';
 
-    const targetOffers = Array.from(memOffers.values()).filter((o) => o.retailerId === rId && !o.isLiveVerified);
-    itemsAttempted = targetOffers.length;
+    const targetOffers = offers.filter(o => pendingIds.has(o.id) && o.retailerId === rId && o.status === 'ACTIVE' && !o.sellerId);
+
 
     for (const offer of targetOffers) {
+      if (!offer.canonicalProductId) runRecord.reviewRequiredRecords = (runRecord.reviewRequiredRecords ?? 0) + 1;
+      const spacing = fixture || !itemsAttempted ? 0 : Math.max(1000, (retailerSource.requestDelaySeconds ?? 3) * 1000,
+        Math.ceil(60_000 / (retailerSource.rateLimitRpm || 20)));
+      if (Date.now() + spacing + 5000 >= deadline) { retailerError = 'Refresh deadline reached.'; break; }
+      if (spacing) await wait(spacing);
       try {
+        itemsAttempted++;
+        retailerSource.lastCollectionAttemptAt = new Date().toISOString();
         let fetchRes;
-        if (rId === 'public-gr') {
+        if (fixture) fetchRes = await fixture.fetchOffer(rId, offer);
+        else if (rId === 'public-gr') {
           fetchRes = await fetchPublicOffer(offer.url, { timeoutMs: 4000 });
         } else if (rId === 'kotsovolos-gr') {
           fetchRes = await fetchKotsovolosOffer(offer.url, { timeoutMs: 4000 });
@@ -461,15 +531,22 @@ export async function executeRetailCollection(
           fetchRes = await fetchPlaisioOffer(offer.url, { timeoutMs: 4000 });
         }
 
-        if (fetchRes.status === 'REQUIRES_AUTHORIZATION' || fetchRes.httpStatus === 403) {
+        lastHttpStatus = fetchRes.httpStatus;
+        failureClass = fetchRes.failureClass ?? failureClass;
+        if (fetchRes.status === 'REQUIRES_AUTHORIZATION' || fetchRes.httpStatus === 401 || fetchRes.httpStatus === 403) {
           retailerStatus = 'ACCESS_BLOCKED';
-          retailerError = fetchRes.error || `Akamai/Perimeter Edge WAF returned HTTP 403. Datacenter IP blocked.`;
-          lastHttpStatus = fetchRes.httpStatus || 403;
+          retailerError = fetchRes.error || 'Retailer authorization required.';
+          lastHttpStatus = fetchRes.httpStatus;
           blockedRetailersCount++;
           // Break immediately to prevent flooding blocked edge WAF
           break;
         }
 
+        if (fetchRes.httpStatus === 429) {
+          retailerSource.collectionRetryNotBefore = Date.now() + (fetchRes.retryAfterMs ?? 2000);
+          retailerError = 'Retailer rate limit.'; break;
+        }
+        if (!fetchRes.success) retailerError = fetchRes.error ?? 'Retailer response failed.';
         const live = fetchRes.offers.find(item => item.retailerSku === offer.retailerSku);
         if (!offer.sellerId && fetchRes.success && fetchRes.retailerId === rId && live?.currency === 'EUR' &&
             typeof live.priceCents === 'number' && Number.isSafeInteger(live.priceCents) && live.priceCents > 0) {
@@ -480,44 +557,48 @@ export async function executeRetailCollection(
             priceCents: live.priceCents, referencePriceCents: live.referencePriceCents, currency: 'EUR',
             isAvailable: live.isAvailable, stockStatus: live.stockStatus, priceSourceType: 'LIVE_SCRAPED',
             observationStatus: 'LIVE_VERIFIED', isLiveVerified: true, collectionRunId: runId, recordedAt,
+          }, undefined, db, async tx => {
+            await assertOwner(tx);
+            const [currentRun, configured] = await tx.getAll(runRef, db.collection('retailSources').doc(rId));
+            if (configured.get('enabled') === false) throw new Error('Retailer disabled before observation commit.');
+            return change => {
+              tx.update(runRef, { totalCollected: (currentRun.get('totalCollected') ?? 0) + 1,
+                finishedOfferIds: [...(currentRun.get('finishedOfferIds') ?? []), offer.id] });
+              if (configured.exists && change.recordedAt > (configured.get('lastCommittedObservationAt') ?? '')) {
+                tx.update(configured.ref, { lastCommittedObservationAt: change.recordedAt, lastSuccessfulCollectionAt: change.recordedAt });
+              }
+            };
           });
           if (saved) {
             itemsCollected++;
+            runRecord.finishedOfferIds!.push(offer.id);
+            latestCommitted = recordedAt;
             if (saved.created) totalNewObs++;
-            memOffers.set(offer.id, saved.offer);
-            memPriceHistory.set(saved.history.id, saved.history);
+            if (!fixture) {
+              memOffers.set(offer.id, saved.offer);
+              memPriceHistory.set(saved.history.id, saved.history);
+            }
           }
         }
       } catch (err) {
+        failureClass = 'PERSISTENCE';
         retailerError = err instanceof Error ? err.message : String(err);
       }
     }
 
-    // Update retailer source status while preserving newer verified category discovery state
     if (retailerStatus !== 'ACCESS_BLOCKED') {
-      retailerStatus = itemsCollected ? retailerError ? 'PARTIAL' : 'SUCCESS' : 'FAILED';
+      retailerStatus = itemsCollected ? itemsCollected < itemsAttempted || retailerError ? 'PARTIAL' : 'SUCCESS' : 'FAILED';
       if (!itemsCollected && !retailerError) retailerError = 'No valid observations were committed.';
     }
-    if (retailerStatus === 'ACCESS_BLOCKED') {
-      if (retailerSource) {
-        const hasNewerVerifiedOffers = Array.from(memOffers.values()).some(
-          (o) => o.retailerId === rId && o.isLiveVerified === true
-        );
-        retailerSource.lastHttpError = retailerError;
-        retailerSource.lastHistoricalErrorAt = new Date().toISOString();
-        retailerSource.lastCheckedAt = new Date().toISOString();
-        if (!hasNewerVerifiedOffers) {
-          retailerSource.status = 'REQUIRES_AUTHORIZATION';
-          retailerSource.readinessState = 'ACCESS_BLOCKED';
-          retailerSource.lastHttpStatus = lastHttpStatus;
-          retailerSource.lastError = retailerError;
-        }
-        memSources.set(rId, retailerSource);
-      }
-      // CRITICAL INTEGRITY: We do NOT increment itemsCollected, and we do NOT write fake history entries!
-      itemsCollected = 0;
+    if (itemsAttempted) retailerSource.lastCollectionHttpStatus = lastHttpStatus ?? null;
+    if (latestCommitted) {
+      retailerSource.lastCommittedObservationAt = latestCommitted;
+      retailerSource.lastSuccessfulCollectionAt = latestCommitted;
     }
-
+    if (retailerStatus === 'ACCESS_BLOCKED') retailerSource.lastCollectionErrorClass =
+      lastHttpStatus ? 'HTTP_' + lastHttpStatus : 'AUTH_REQUIRED';
+    else if (retailerError) retailerSource.lastCollectionErrorClass = failureClass ?? (lastHttpStatus === 429 ? 'RATE_LIMITED' : 'COLLECTION_INCOMPLETE');
+    else retailerSource.lastCollectionErrorClass = null;
     runRecord.retailers[rId] = {
       status: retailerStatus,
       itemsAttempted,
@@ -525,6 +606,8 @@ export async function executeRetailCollection(
       httpStatus: lastHttpStatus,
       error: retailerError,
     };
+    runRecord.skippedRecords = (runRecord.skippedRecords ?? 0) + (targetOffers.length - itemsAttempted);
+    runRecord.failedOrDeniedOperations = (runRecord.failedOrDeniedOperations ?? 0) + itemsAttempted - itemsCollected;
     runRecord.totalAttempted += itemsAttempted;
     runRecord.totalCollected += itemsCollected;
     totalLiveCollected += itemsCollected;
@@ -539,20 +622,27 @@ export async function executeRetailCollection(
     runRecord.status = Object.values(runRecord.retailers).every(row => row?.status === 'SUCCESS') ? 'SUCCESS' : 'PARTIAL';
   } else if (blockedRetailersCount > 0) {
     runRecord.status = 'ACCESS_BLOCKED';
-    runRecord.errorSummary = `${blockedRetailersCount} of ${Object.keys(runRecord.retailers).length} tracked retailers blocked automated collection (HTTP 403 Akamai/WAF). Requires authorized merchant feeds.`;
+    runRecord.errorSummary = `${blockedRetailersCount} of ${Object.keys(runRecord.retailers).length} tracked retailers blocked automated collection. Requires authorized access.`;
   } else {
     runRecord.status = 'FAILED';
   }
 
-  const db = getServerDb();
-  const batch = db.batch();
-  batch.set(db.collection('retailCollectionRuns').doc(runRecord.id), cleanServerData(runRecord));
-  for (const result of Object.keys(runRecord.retailers)) {
-    const source = memSources.get(result);
-    if (source) batch.set(db.collection('retailSources').doc(result), cleanServerData(source), { merge: true });
-  }
-  await batch.commit();
-  memRuns.set(runRecord.id, runRecord);
+  await db.runTransaction(async tx => {
+    await assertOwner(tx);
+    tx.set(runRef, cleanServerData(runRecord));
+    for (const id of Object.keys(runRecord.retailers) as RetailSourceId[]) {
+      const source = sources.get(id);
+      if (source) tx.set(db.collection('retailSources').doc(id), cleanServerData({
+        lastCollectionAttemptAt: source.lastCollectionAttemptAt,
+        lastCommittedObservationAt: source.lastCommittedObservationAt,
+        lastSuccessfulCollectionAt: source.lastSuccessfulCollectionAt,
+        lastCollectionErrorClass: source.lastCollectionErrorClass, lastCollectionHttpStatus: source.lastCollectionHttpStatus,
+        collectionRetryNotBefore: source.collectionRetryNotBefore,
+      }), { merge: true });
+    }
+    tx.delete(gate);
+  }, { maxAttempts: 3 });
+  if (!fixture) memRuns.set(runRecord.id, runRecord);
 
   return runRecord;
 }
@@ -584,7 +674,7 @@ export async function getRetailDashboardStats(): Promise<RetailDashboardStats> {
   // Use authoritative source configs unless running in isolated unit test reset mode
   const configuredSources = suppressDiskPersistence
     ? Array.from(memSources.values())
-    : await getRetailSourceConfigs();
+    : (await getRetailSourceConfigs()).map(config => ({ ...config, ...memSources.get(config.id) }));
 
   const retailerCoverage: RetailDashboardStats['retailerCoverage'] = configuredSources.map((src) => {
     const srcOffers = activeOffers.filter((o) => o.retailerId === src.id);
@@ -613,8 +703,9 @@ export async function getRetailDashboardStats(): Promise<RetailDashboardStats> {
       (ep) => ep.validationStatus === 'VALID_CATEGORY' || ep.status === 'LIVE_VERIFIED'
     ).length;
 
-    const effectiveHttpStatus = src.lastHttpStatus;
-    const isBlocked = src.status === 'ACCESS_BLOCKED' || src.status === 'REQUIRES_AUTHORIZATION' ||
+    const effectiveHttpStatus = (src.lastCollectionAttemptAt ?? '') > (src.lastCheckedAt ?? '')
+      ? src.lastCollectionHttpStatus ?? undefined : src.lastHttpStatus;
+    const isBlocked = ['HTTP_401', 'HTTP_403', 'AUTH_REQUIRED'].includes(src.lastCollectionErrorClass ?? '') || src.status === 'ACCESS_BLOCKED' || src.status === 'REQUIRES_AUTHORIZATION' ||
       src.readinessState === 'ACCESS_BLOCKED' || effectiveHttpStatus === 401 || effectiveHttpStatus === 403;
     const isHttpReachable = !suppressDiskPersistence && !isBlocked &&
       typeof effectiveHttpStatus === 'number' && effectiveHttpStatus >= 200 && effectiveHttpStatus < 300;
@@ -1168,8 +1259,10 @@ export function retailDailyObservationId(offer: Pick<RetailOffer, 'id'>, day: st
 export async function persistRetailObservation(
   offer: RetailOffer,
   history: RetailPriceHistoryEntry,
-  discovery?: { product?: RetailProduct; review?: RetailMatchReview },
-  db = getServerDb()
+  discovery?: { product?: RetailProduct; review?: RetailMatchReview;
+    fence?: (tx: Transaction, offerId: string) => Promise<false | ((created: { product: boolean; review: boolean; priceChanged: boolean; recordedAt: string }) => void)> },
+  db = getServerDb(),
+  refreshFence?: NonNullable<NonNullable<typeof discovery>['fence']>
 ) {
   const observationDate = new Date(history.recordedAt);
   if (!Number.isFinite(observationDate.getTime()) || getAthensCurrentDateString(observationDate) !== history.dateAthens ||
@@ -1184,6 +1277,9 @@ export async function persistRetailObservation(
   const productRef = discovery?.product ? db.collection('retailProducts').doc(discovery.product.id) : undefined;
   const reviewRef = discovery?.review ? db.collection('retailMatchReviews').doc(discovery.review.id) : undefined;
   return db.runTransaction(async tx => {
+    const fence = discovery?.fence ?? refreshFence;
+    const commitCheckpoint = fence ? await fence(tx, offer.id) : undefined;
+    if (commitCheckpoint === false) return null;
     const [offerDoc, historyDoc] = await tx.getAll(offerRef, historyRef);
     const productDoc = productRef ? await tx.get(productRef) : undefined;
     const reviewDoc = reviewRef ? await tx.get(reviewRef) : undefined;
@@ -1233,6 +1329,8 @@ export async function persistRetailObservation(
     if (updatedReview) tx.set(reviewRef!, cleanServerData(discovery!.review!));
     tx.set(offerRef, next);
     tx.set(historyRef, observation);
+    commitCheckpoint?.({ recordedAt: observation.recordedAt, product: createdProduct, review: updatedReview && !reviewDoc?.exists,
+      priceChanged: !!current?.currentPriceCents && current.currentPriceCents !== history.priceCents });
     return { offer: next, history: observation, created: !historyDoc.exists, createdProduct,
       createdReview: updatedReview && !reviewDoc?.exists, priceChanged: !!current?.currentPriceCents && current.currentPriceCents !== history.priceCents };
   }, { maxAttempts: 5 });
@@ -1346,7 +1444,7 @@ export async function linkRetailVariantToStrategicProduct(
  */
 export async function getRetailSources(): Promise<RetailSource[]> {
   await initializeRetailCatalog();
-  return getRetailSourceConfigs();
+  return (await getRetailSourceConfigs()).map(config => ({ ...config, ...memSources.get(config.id) }));
 }
 
 /**

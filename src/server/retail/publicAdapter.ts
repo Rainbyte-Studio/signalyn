@@ -11,7 +11,7 @@
  */
 
 import { RetailAdapterResult, StockStatus } from '../../types/retailPrice';
-import { parsePriceToCents, extractJsonLdProducts, extractMetaTags } from './retailParserUtils';
+import { parseRetailRetryAfter, parsePriceToCents, extractJsonLdProducts, extractMetaTags } from './retailParserUtils';
 
 export interface PublicFetchOptions {
   timeoutMs?: number;
@@ -42,13 +42,12 @@ export async function fetchPublicOffer(
       },
     });
 
-    clearTimeout(timer);
-
     if (res.status === 403 || res.status === 401) {
       return {
         retailerId: 'public-gr',
         success: false,
         status: 'REQUIRES_AUTHORIZATION',
+        failureClass: res.status === 401 ? 'HTTP_401' : 'HTTP_403',
         httpStatus: res.status,
         error: `Perimeter protection / Akamai Edge access denied (HTTP ${res.status}). Requires authorized merchant API access.`,
         offers: [],
@@ -61,6 +60,8 @@ export async function fetchPublicOffer(
         success: false,
         status: 'ERROR',
         httpStatus: res.status,
+        failureClass: res.status === 429 ? 'RATE_LIMITED' : res.status >= 500 ? 'SERVER_ERROR' : 'HTTP_ERROR',
+        retryAfterMs: parseRetailRetryAfter(res.headers.get('retry-after')),
         error: `HTTP error response: ${res.status} ${res.statusText}`,
         offers: [],
       };
@@ -69,16 +70,16 @@ export async function fetchPublicOffer(
     const html = await res.text();
     return parsePublicHtml(targetUrl, html);
   } catch (err: unknown) {
-    clearTimeout(timer);
     const message = err instanceof Error ? err.message : String(err);
     return {
       retailerId: 'public-gr',
       success: false,
       status: 'ERROR',
+      failureClass: controller.signal.aborted ? 'TIMEOUT' : 'NETWORK',
       error: `Network/Fetch error: ${message}`,
       offers: [],
     };
-  }
+  } finally { clearTimeout(timer); }
 }
 
 export function parsePublicHtml(url: string, html: string): RetailAdapterResult {

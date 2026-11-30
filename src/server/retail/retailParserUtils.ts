@@ -163,3 +163,9 @@ export function extractMetaTags(html: string): Record<string, string> {
 
   return metaTags;
 }
+
+export function parseRetailRetryAfter(value: string | null, now = Date.now()): number | undefined {
+  if (!value) return undefined;
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+  return Number.isSafeInteger(delay) ? Math.max(0, delay) : undefined;
+}

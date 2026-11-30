@@ -75,3 +75,5 @@ If rolling back, preserve recorded history and review decisions, disable legacy
 mutations that would ignore the new protections, and keep the Phase 3 coordinated
 backend and Rules deployment sequence. No migration or production rollout is
 authorized by these notes.
+
+Phase 5 adds durable job execution around these unchanged observation and identity contracts. See [Durable retail collection](RETAIL_COLLECTION_ENGINE.md).

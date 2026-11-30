@@ -1,3 +1,4 @@
+import { parseRetailRetryAfter } from './retailParserUtils';
 /**
  * Plaisio.gr Retail Price Adapter (Pricelog Architecture Integration)
  * 
@@ -178,6 +179,7 @@ export async function fetchPlaisioOffer(
         retailerId: 'plaisio-gr',
         success: false,
         status: 'REQUIRES_AUTHORIZATION',
+        failureClass: res.status === 401 ? 'HTTP_401' : 'HTTP_403',
         httpStatus: res.status,
         error: `Plaisio Perimeter WAF (${serverHeader}) denied access (HTTP ${res.status}). Datacenter IP blocked. Requires authorized partner feed or API credentials.`,
         offers: [],
@@ -190,6 +192,8 @@ export async function fetchPlaisioOffer(
         success: false,
         status: 'ERROR',
         httpStatus: res.status,
+        failureClass: res.status === 429 ? 'RATE_LIMITED' : res.status >= 500 ? 'SERVER_ERROR' : 'HTTP_ERROR',
+        retryAfterMs: parseRetailRetryAfter(res.headers.get('retry-after')),
         error: `HTTP error response: ${res.status} ${res.statusText}`,
         offers: [],
       };
@@ -207,6 +211,7 @@ export async function fetchPlaisioOffer(
       retailerId: 'plaisio-gr',
       success: false,
       status: 'ERROR',
+      failureClass: controller.signal.aborted ? 'TIMEOUT' : 'NETWORK',
       error: `Network error: ${message}`,
       offers: [],
     };

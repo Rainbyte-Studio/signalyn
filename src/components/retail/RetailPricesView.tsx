@@ -246,7 +246,7 @@ export const RetailPricesView: React.FC = () => {
     fetchRetailData();
   }, []);
 
-  const handleTriggerCollection = async () => {
+  const handleTriggerCollection = async (resumeRunId?: string) => {
     setCollecting(true);
     setError(null);
     try {
@@ -254,7 +254,7 @@ export const RetailPricesView: React.FC = () => {
       const res = await fetch('/api/retail/collect', {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: 'all' }),
+        body: JSON.stringify({ scope: 'all', resumeRunId }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -571,7 +571,7 @@ export const RetailPricesView: React.FC = () => {
 
             {canManage && (
               <button
-                onClick={handleTriggerCollection}
+                onClick={() => handleTriggerCollection()}
                 disabled={collecting}
                 title="Admin Action: Trigger live HTTP price collection across enabled Greek retailers"
                 className="px-3.5 py-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 disabled:opacity-50 text-amber-200 border border-amber-500/40 font-medium text-xs flex items-center gap-2 transition-colors cursor-pointer"
@@ -609,6 +609,13 @@ export const RetailPricesView: React.FC = () => {
                 {latestRun && (
                   <span className="text-slate-400">
                     • Latest Collection Run: {latestRun.id} ({latestRun.status})
+                    {canManage && latestRun.scope === 'ALL_SOURCES_PRICE_REFRESH' && !latestRun.continuedBy &&
+                      latestRun.refreshOfferIds?.some(id => !latestRun.finishedOfferIds?.includes(id)) &&
+                      (['PARTIAL', 'FAILED', 'TIMED_OUT'].includes(latestRun.status) ||
+                        (latestRun.status === 'RUNNING' && (latestRun.workerLeaseExpiresAt ?? Infinity) <= Date.now())) && (
+                        <button type="button" className="ml-2 text-xs underline" disabled={collecting}
+                          onClick={() => handleTriggerCollection(latestRun.id)}>Resume unfinished offers</button>
+                      )}
                     {latestRun.id.startsWith('targeted-plaisio-gr-') && (
                       <> · Plaisio only · {latestRun.totalCollected} of {latestRun.totalAttempted} attempted offers refreshed (limit 5)</>
                     )}
@@ -1005,7 +1012,9 @@ export const RetailPricesView: React.FC = () => {
                           </>
                         ) : isBlocked ? (
                           <>
-                            <ShieldAlert className="w-3 h-3" /> HTTP 403 Blocked
+                            <ShieldAlert className="w-3 h-3" /> {src.lastCollectionErrorClass === 'HTTP_401' || src.lastHttpStatus === 401
+                              ? 'HTTP 401 · Authorization required' : src.lastCollectionErrorClass === 'HTTP_403' || src.lastHttpStatus === 403
+                              ? 'HTTP 403 Blocked' : 'Access blocked'}
                           </>
                         ) : (
                           <>
@@ -1030,7 +1039,7 @@ export const RetailPricesView: React.FC = () => {
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Last Live Collection</span>
+                        <span className="text-slate-400 block text-xs">Last committed observation</span>
                         <span className="text-slate-200">
                           {lastCollectionDate ? (
                             <span>
@@ -1042,7 +1051,7 @@ export const RetailPricesView: React.FC = () => {
                                     : 'text-amber-400'
                                 }
                               >
-                                ({resolved.freshnessDimension === 'CURRENT' ? 'Current' : 'Stale'})
+                                ({resolved.freshnessDimension === 'CURRENT' ? 'Current' : resolved.freshnessDimension === 'STALE' ? 'Stale' : 'Unknown'})
                               </span>
                             </span>
                           ) : isBlocked ? (
@@ -1056,6 +1065,14 @@ export const RetailPricesView: React.FC = () => {
                       </div>
                     </div>
 
+                    <dl className="mt-2 text-xs text-slate-400">
+                      <div className="flex flex-wrap gap-1">
+                        <dt>Last collection attempt</dt><dd>{src.lastCollectionAttemptAt ? new Date(src.lastCollectionAttemptAt).toLocaleString() : 'Unknown'}</dd>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        <dt>Last connectivity probe</dt><dd>{src.lastCheckedAt ? new Date(src.lastCheckedAt).toLocaleString() : 'Unknown'}</dd>
+                      </div>
+                    </dl>
                     {/* Clear separation between active operational state, stale historical inventory, and WAF block */}
                     <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono">
                       {isHealthy ? (
