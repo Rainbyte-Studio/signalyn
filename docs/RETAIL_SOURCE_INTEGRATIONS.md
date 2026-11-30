@@ -92,3 +92,73 @@ Budget one category request per authorized retailer, with one optional same-orig
 ## Proposed Phase 6.3 limited collection pilot
 
 Use the first retailer with documented permission and successful Phase 6.2 checks. Obtain separate approval for collection and data writes. Limit the pilot to one enabled category, at most two requests and five observations, using existing durable checkpoints and Phase 4 persistence. Stop at the earlier limit and report any outstanding scope. Verify retailer, seller where required, SKU, URL, source provenance and Athens reporting day. Send ambiguous matches to the existing review queue. Read back committed observations and their run metadata from a fresh process. Compare durable counts, freshness and measured coverage against the bounded scope. Cancel using the existing job controls. Preserve prior history and retain committed pilot records with pilot provenance under the approved retention policy.
+
+## Phase 6.2 connectivity assessment, 2026-11-30
+
+PR #23 merged at `bce12e221971e4e38989fad3a8370a2ed7591bd7`. Its source tree
+matches tested candidate `ade3a8aaf0b4619ffa5a723e1f92598bf81dd4c7`.
+All five candidate workflows passed, including Linux archive, image and
+network-disabled startup verification. The five workflows are configured for
+pull request events. No separate post-merge run was observed.
+
+| Retailer | Authorization outcome | Evidence |
+| --- | --- | --- |
+| Public | AUTHORIZATION_REQUIRED | Indexed store terms condition use of site content on prior written consent. No applicable consent was available. [Public terms](https://www.public.gr/page/oroi-xrisis) |
+| Kotsovolos | UNKNOWN | Indexed store terms describe site use. The reviewed material and repository records did not establish permission for automated diagnostics. [Kotsovolos terms](https://www.kotsovolos.gr/pages/oroi-xrhshs) |
+| Plaisio | UNKNOWN | Indexed store terms describe browsing and use. No permission evidence specific to the proposed automated category or Pricelog request was available. [Plaisio terms](https://www.plaisio.gr/help/generalinformation/legalframework/termsofuse/general-terms) |
+
+No live category, product, dynamic or browser diagnostic was executed. No HTTP
+status, media type, body size, timing, extracted fields or live compatibility
+was observed. Prior access denials are historical. Current production
+overrides were outside the inspection. The Public AUDIO source default still
+uses the owner-approved URL, and manual overrides remain protected in source.
+
+The existing settings probe is unsuitable for this read-only diagnostic.
+`testRetailSourceConnection` in `retailSourceService.ts` follows redirects,
+clears its timer before reading the complete response, truncates text after
+buffering, allows secondary requests, and calls `applyDiagnosticToSource` to
+persist the result. `CrawlerDriver.fetchWithStatic` provides bounded reads
+in the worker, but its 401/403 message infers an edge or authorization cause
+from insufficient evidence.
+
+Proposed follow-up after permission and explicit approval: use the existing
+bounded fetch and parser primitives in a read-only diagnostic mode. Reject
+redirects, share one 12-second deadline and one request budget, and retain only
+allowlisted measurements and field-presence flags. Report 401/403 as HTTP
+access refusal and identify an intermediary only with attributable evidence.
+Add mocked regression cases for no writes, redirect rejection, streaming size
+and deadline, no secondary request after denial or rate limiting, and absence
+of vendor attribution without supporting headers.
+
+Phase 6.3 remains blocked for all three retailers pending permission,
+explicit diagnostic approval, and successful permitted evidence. Pilot
+collection and any production writes require separate approval.
+
+## Phase 6.2.1 read-only connection test
+
+The new administrator-only route is `POST /api/retail/sources/:id/read-only-test`.
+It selects one enabled saved category URL. The optional request field is
+`category`. The route never accepts a URL or permission assertion from the
+client. It has no writer lease or Firestore write path. The separate legacy
+operational probe remains available and continues updating source status.
+
+The read-only mode is disabled for network use by default. The server-only
+`RETAIL_READ_ONLY_DIAGNOSTIC_APPROVALS` setting is a JSON array with retailer
+ID, exact saved URL, evidence ID and expiration fields named `retailerId`,
+`url`, `evidenceId` and `expiresAt`. Provision entries only after the operator
+has documented both retailer permission and separate diagnostic approval.
+No entries were provisioned for Phase 6.2.1. The exact URL and HTTPS origin
+must both match, and query parameters are excluded from response evidence.
+
+The test sends one request using the existing static driver and category parser.
+Redirects are rejected and no fallback is attempted. Cancellation or the
+12-second deadline interrupts the body read. The body is streamed with a 4 MiB
+cap. HTTP denial and rate limiting stop immediately. Retry-After is returned
+and enforced in the current process, with no persisted or cross-instance
+backoff claim. HTTP status, schema, and field detection remain independent.
+The route returns redacted metadata and counts, with no raw remote headers,
+products, prices or body content. The test never establishes freshness or
+creates a committed observation.
+
+Phase 6.2 permission outcomes remain unchanged. Phase 6.3 remains blocked
+for Public, Kotsovolos and Plaisio.
