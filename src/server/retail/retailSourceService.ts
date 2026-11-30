@@ -3,7 +3,7 @@
  * 
  * Server-authoritative service for:
  * 1. Managing retailer configuration, enablement, rate limits, and category URLs.
- * 2. Executing bounded read-only connectivity diagnostics directly from Signalyn's Cloud Run runtime.
+ * 2. Providing separate operational and read-only connection tests.
  * 3. Inspecting real server headers (Akamai, Cloudflare, Perimeter WAF) and product counts without altering production history.
  * 4. Persisting verified configurations securely to Firestore `retailSources`.
  * 5. Full independence: No external proxies, no third-party feeds, no Pricelog coupling.
@@ -22,6 +22,7 @@ import {
   RetailSourceId,
   RetailCategory,
   RetailSourceDiagnosticResult,
+  RetailReadOnlyDiagnostic,
   RetailCategoryEndpointConfig,
   CategoryUrlValidationStatus,
   RetailCategoryStatus,
@@ -37,8 +38,10 @@ import {
 } from './retailSourceDefaults';
 import { getServerDb, cleanServerData } from '../serverFirestoreAdapter';
 import { PILOT_RETAIL_SOURCES } from './pilotCatalog';
-import { parsePriceToCents, extractJsonLdProducts } from './retailParserUtils';
+import { parsePriceToCents, extractJsonLdProducts, hasExplicitEmptyRetailListing } from './retailParserUtils';
 import { extractPlaisioSku, PLAISIO_REQUEST_HEADERS } from './plaisioAdapter';
+import { CategoryCrawler } from './crawlers/categoryCrawler';
+import { CrawlerDriver } from './crawlers/crawlerDriver';
 import { PublicCrawlerAdapter } from './crawlers/publicCrawlerAdapter';
 import { KotsovolosCrawlerAdapter } from './crawlers/kotsovolosCrawlerAdapter';
 import { PlaisioCrawlerAdapter } from './crawlers/plaisioCrawlerAdapter';
@@ -577,7 +580,7 @@ export async function testRetailSourceConnection(
       (response.headers.get('content-type') || '').includes('text/html');
 
     if (httpStatus === 403 || httpStatus === 401) {
-      extractionStrategy = 'BLOCKED_PERIMETER_WAF';
+      extractionStrategy = 'ACCESS_DENIED';
     } else if (httpStatus === 200) {
       // AUTO Extraction Mode:
       // 1. Try structured data + static HTML extraction first
@@ -889,3 +892,81 @@ async function applyDiagnosticToSource(
   return updatedSource;
 }
 
+
+// In-memory only. Rate limits are shared across categories for a retailer in this process.
+const diagnosticBackoff = new Map<RetailSourceId, number>();
+
+export async function diagnoseRetailSourceReadOnly(
+  source: RetailSource,
+  category: RetailCategory | undefined,
+  signal: AbortSignal,
+  approvals = process.env.RETAIL_READ_ONLY_DIAGNOSTIC_APPROVALS,
+): Promise<RetailReadOnlyDiagnostic> {
+  const effectiveCategory = category ?? ALL_RETAIL_CATEGORIES.find(key => source.categoryEndpoints?.[key]?.enabled);
+  const endpoint = effectiveCategory && source.categoryEndpoints?.[effectiveCategory];
+  const result: RetailReadOnlyDiagnostic = {
+    retailerId: source.id, category: effectiveCategory, authorization: 'AUTHORIZATION_REQUIRED',
+    provenance: 'READ_ONLY_HTTP_PROBE', schema: 'UNKNOWN',
+  };
+  if (!source.enabled || (endpoint && !endpoint.enabled)) return { ...result, failure: 'DISABLED' };
+  if (!endpoint || !effectiveCategory || !validateRetailSourceUrl(source.id, endpoint.url).valid) {
+    return { ...result, failure: 'CONFIGURATION' };
+  }
+  const url = new URL(endpoint.url);
+  if (!RETAILER_DOMAIN_METADATA[source.id]?.allowedHostnames.includes(url.hostname) || url.hash) return { ...result, failure: 'CONFIGURATION' };
+  result.sourceUrl = url.origin + url.pathname; // Query parameters are never echoed.
+  try {
+    const entries: unknown = JSON.parse(approvals ?? '[]');
+    const permitted = Array.isArray(entries) && entries.some(entry =>
+      entry?.retailerId === source.id && entry.url === url.href &&
+      typeof entry.evidenceId === 'string' && entry.evidenceId.trim() &&
+      typeof entry.expiresAt === 'string' && Date.parse(entry.expiresAt) > Date.now());
+    if (!permitted) return { ...result, failure: 'AUTHORIZATION_REQUIRED' };
+  } catch {
+    return { ...result, failure: 'AUTHORIZATION_REQUIRED' };
+  }
+  result.authorization = 'AUTHORIZED';
+  if (signal.aborted) return { ...result, failure: 'CANCELLED' };
+  const now = Date.now();
+  const retryAt = diagnosticBackoff.get(source.id) ?? 0;
+  if (retryAt > now) return { ...result, failure: 'RATE_LIMITED', retryAfterMs: retryAt - now };
+
+  const deadline = AbortSignal.timeout(12000);
+  const fetched = await CrawlerDriver.fetchPage(url.href, 'STATIC_FETCH', 12, AbortSignal.any([signal, deadline]), true);
+  Object.assign(result, {
+    httpStatus: fetched.httpStatus || undefined, contentType: fetched.contentType, responseBytes: fetched.responseBytes,
+    durationMs: fetched.durationMs, retryAfterMs: fetched.retryAfterMs,
+  });
+  if (fetched.httpStatus === 429 && fetched.retryAfterMs !== undefined) {
+    diagnosticBackoff.set(source.id, Math.max(diagnosticBackoff.get(source.id) ?? 0, Date.now() + fetched.retryAfterMs));
+  }
+  if (signal.aborted) return { ...result, failure: 'CANCELLED' };
+  if (deadline.aborted || fetched.failureClass === 'TIMEOUT') return { ...result, failure: 'TIMEOUT' };
+  if (fetched.isTerminalBlocked) return { ...result, failure: 'ACCESS_DENIED' };
+  if (fetched.failureClass === 'RATE_LIMITED') return { ...result, failure: 'RATE_LIMITED' };
+  if (fetched.failureClass === 'REDIRECT_REJECTED') return { ...result, failure: 'REDIRECT_REJECTED' };
+  if (fetched.failureClass === 'NETWORK') return { ...result, failure: 'NETWORK' };
+  if (fetched.failureClass === 'MALFORMED_RESPONSE') return { ...result, failure: 'UNSUPPORTED_RESPONSE' };
+  if (fetched.failureClass) return { ...result, failure: 'HTTP_ERROR' };
+  const html = fetched.html ?? '';
+  try {
+    const listing = CategoryCrawler.getAdapter(source.id).extractFromHtml(url.href, html, effectiveCategory, 1);
+    if (Date.now() - now >= 12000) return { ...result, failure: 'TIMEOUT' };
+    if (listing.products.length > 0) return {
+      ...result, schema: 'SUPPORTED', extractionMethod: listing.extractionMethod,
+      productCount: listing.products.length,
+      priceDetected: listing.products.some(product => product.priceCents > 0),
+      identifierDetected: listing.products.some(product => Boolean(product.ean || product.mpn || product.retailerSku)),
+      availabilityDetected: listing.products.some(product => product.stockStatus !== 'UNKNOWN'),
+      nextPageDetected: listing.hasNextPage,
+    };
+    if (!listing.hasNextPage && hasExplicitEmptyRetailListing(html)) return {
+      ...result, schema: 'VALID_EMPTY', extractionMethod: 'JSON_LD',
+      productCount: 0, priceDetected: false, identifierDetected: false, availabilityDetected: false,
+      nextPageDetected: false,
+    };
+  } catch {
+    // Invalid listing data is a schema mismatch, independent of HTTP success.
+  }
+  return { ...result, schema: 'MISMATCH', failure: 'SCHEMA_MISMATCH' };
+}

@@ -9,6 +9,7 @@
 import * as cheerio from 'cheerio';
 import {
   RetailSourceId,
+  RetailCategoryExtractionMethod,
   RetailCategory,
   StockStatus,
 } from '../../../types/retailPrice';
@@ -47,6 +48,7 @@ export class PlaisioCrawlerAdapter implements RetailerCrawlerAdapter {
   ): {
     products: ExtractedProductRecord[];
     nextPageUrl?: string;
+    extractionMethod?: RetailCategoryExtractionMethod;
     hasNextPage: boolean;
   } {
     const products: ExtractedProductRecord[] = [];
@@ -54,10 +56,12 @@ export class PlaisioCrawlerAdapter implements RetailerCrawlerAdapter {
     const timestamp = new Date().toISOString();
 
     // 1. Primary Strategy: Extract from #StructuredDataItemListB2C (Pricelog parity)
+    let extractionMethod: RetailCategoryExtractionMethod = 'PLAISIO_STRUCTURED_LIST';
     let jsonLdProducts = extractStructuredDataItemListB2C(html);
 
     // 2. Secondary Strategy: Extract from all application/ld+json blocks
     if (jsonLdProducts.length === 0) {
+      extractionMethod = 'JSON_LD';
       jsonLdProducts = extractJsonLdProducts(html);
     }
 
@@ -155,6 +159,7 @@ export class PlaisioCrawlerAdapter implements RetailerCrawlerAdapter {
 
     // 3. Fallback: Parse HTML product cards if JSON-LD did not yield products
     if (products.length === 0) {
+      extractionMethod = 'HTML_CARDS';
       const cardProducts = this.extractFromHtmlCards(pageUrl, html, category, pageNumber, timestamp);
       cardProducts.forEach((p) => {
         if (!seenSkus.has(p.retailerSku)) {
@@ -169,6 +174,7 @@ export class PlaisioCrawlerAdapter implements RetailerCrawlerAdapter {
 
     return {
       products,
+      extractionMethod: products.length ? extractionMethod : undefined,
       nextPageUrl,
       hasNextPage,
     };

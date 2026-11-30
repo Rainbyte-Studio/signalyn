@@ -43,7 +43,7 @@ export const RETAILER_DOMAIN_METADATA: Record<RetailSourceId, RetailerDomainMeta
     defaultDelaySeconds: 3,
     defaultTimeoutSeconds: 10,
     defaultNotes:
-      'Akamai Bot Protection WAF blocks direct datacenter IPs (HTTP 403). Requires authorized merchant XML feed syndication for live catalog access.',
+      'Historical access refusal. Current access and cause are unverified.',
   },
   'public-gr': {
     retailerId: 'public-gr',
@@ -54,7 +54,7 @@ export const RETAILER_DOMAIN_METADATA: Record<RetailSourceId, RetailerDomainMeta
     defaultDelaySeconds: 3,
     defaultTimeoutSeconds: 10,
     defaultNotes:
-      'Perimeter Edge WAF restricts automated cloud requests (HTTP 403). Integration requires Public Marketplace Mirakl API credentials or approved merchant product CSV/XML feed.',
+      'Historical access refusal. Current access and cause are unverified.',
   },
   'kotsovolos-gr': {
     retailerId: 'kotsovolos-gr',
@@ -65,7 +65,7 @@ export const RETAILER_DOMAIN_METADATA: Record<RetailSourceId, RetailerDomainMeta
     defaultDelaySeconds: 3,
     defaultTimeoutSeconds: 10,
     defaultNotes:
-      'Akamai Edge Shield blocks cloud datacenter subnets (HTTP 403). Integration requires Currys Group / Kotsovolos B2B partner commercial datafeed credentials.',
+      'Historical access refusal. Current access and cause are unverified.',
   },
 };
 
@@ -500,13 +500,13 @@ export function evaluateCategoryResponseValidation(params: {
 
   // 3. HTTP 403 / 401 -> ACCESS_BLOCKED (strictly distinguished from INVALID_URL and extraction failures)
   if (httpStatus === 403 || httpStatus === 401) {
-    const edgeName = serverHeader || 'Edge WAF';
+
     return {
       validationStatus: 'ACCESS_BLOCKED',
       accessStatus: 'ACCESS_BLOCKED',
       categoryMatchCount: 0,
-      validationEvidence: `HTTP ${httpStatus} returned by ${edgeName} (${resolvedUrl}). Perimeter WAF blocked automated cloud IP; live product listing could not be inspected.`,
-      error: `Access Denied (HTTP ${httpStatus}) from ${edgeName}`,
+      validationEvidence: `Retail endpoint returned HTTP ${httpStatus}. The listing was not inspected.`,
+      error: `Access denied (HTTP ${httpStatus})`,
     };
   }
 

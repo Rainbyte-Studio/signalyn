@@ -1,3 +1,4 @@
+import { hasExplicitEmptyRetailListing } from '../retailParserUtils';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 /**
@@ -105,7 +106,7 @@ export class CategoryCrawler {
 
         if (fetchResult.isTerminalBlocked) {
           status = 'ACCESS_BLOCKED';
-          extractionStrategyUsed = 'BLOCKED_PERIMETER_WAF';
+          extractionStrategyUsed = 'ACCESS_DENIED';
           errors.push(fetchResult.error || `HTTP ${fetchResult.httpStatus} Access Blocked`);
           failedPages++;
           break; // Stop crawl immediately on perimeter block — never attempt WAF bypass
@@ -197,13 +198,7 @@ export class CategoryCrawler {
 
         if (options.signal && extraction.products.length === 0) {
           // Only an explicit empty structured listing is a valid empty response.
-          const emptyListing = [...html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].some(match => {
-            try {
-              const payload = JSON.parse(match[1]);
-              return payload?.['@type'] === 'ItemList' && Array.isArray(payload.itemListElement) &&
-                payload.itemListElement.length === 0 && (payload.numberOfItems === undefined || payload.numberOfItems === 0);
-            } catch { return false; }
-          });
+          const emptyListing = hasExplicitEmptyRetailListing(html);
           if (!emptyListing || extraction.hasNextPage || (cursor?.offset ?? 0) > 0) {
             failureClass = 'SCHEMA_MISMATCH';
             failedPages++;

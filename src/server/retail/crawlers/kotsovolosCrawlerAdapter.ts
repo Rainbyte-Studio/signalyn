@@ -10,6 +10,7 @@ import { parseRetailRetryAfter } from '../retailParserUtils';
 import * as cheerio from 'cheerio';
 import {
   RetailSourceId,
+  RetailCategoryExtractionMethod,
   RetailCategory,
   StockStatus,
 } from '../../../types/retailPrice';
@@ -108,6 +109,7 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
   ): {
     products: ExtractedProductRecord[];
     nextPageUrl?: string;
+    extractionMethod?: RetailCategoryExtractionMethod;
     hasNextPage: boolean;
   } {
     const products: ExtractedProductRecord[] = [];
@@ -123,6 +125,7 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
           const parsedPlp = this.parseKotsovolosPlpPayload(parsedJson, pageUrl, category, pageNumber, timestamp);
           return {
             products: parsedPlp.products,
+            extractionMethod: 'KOTSOVOLOS_STRUCTURED_STATE',
             nextPageUrl: parsedPlp.hasNextPage ? this.buildPageUrl(pageUrl, pageNumber + 1) : undefined,
             hasNextPage: parsedPlp.hasNextPage,
           };
@@ -145,12 +148,14 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
       if (embeddedPlp.products.length > 0) {
         return {
           products: embeddedPlp.products,
+          extractionMethod: 'KOTSOVOLOS_STRUCTURED_STATE',
           nextPageUrl: embeddedPlp.hasNextPage ? this.buildPageUrl(pageUrl, pageNumber + 1) : undefined,
           hasNextPage: embeddedPlp.hasNextPage,
         };
       }
     }
 
+    let extractionMethod: RetailCategoryExtractionMethod = 'JSON_LD';
     const jsonLdProducts = extractJsonLdProducts(html);
 
     for (const jsonLd of jsonLdProducts) {
@@ -236,6 +241,7 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
 
     // HTML fallback
     if (products.length === 0) {
+      extractionMethod = 'HTML_CARDS';
       const cardProducts = this.extractFromHtmlCards(pageUrl, html, category, pageNumber, timestamp);
       cardProducts.forEach((p) => {
         if (!seenSkus.has(p.retailerSku)) {
@@ -249,6 +255,7 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
 
     return {
       products,
+      extractionMethod: products.length ? extractionMethod : undefined,
       nextPageUrl,
       hasNextPage,
     };

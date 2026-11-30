@@ -32,6 +32,8 @@ export interface FetchPageResult {
   error?: string;
   failureClass?: string;
   retryAfterMs?: number;
+  contentType?: string;
+  responseBytes?: number;
 }
 
 export { parseRetailRetryAfter } from '../retailParserUtils';
@@ -46,15 +48,16 @@ export class CrawlerDriver {
     url: string,
     strategy: RetailCrawlerStrategy = 'AUTO',
     timeoutSeconds = 12,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    readOnlyProbe = false
   ): Promise<FetchPageResult> {
     const startTime = Date.now();
 
-    if (strategy === 'BROWSER_AUTOMATION') {
+    if (strategy === 'BROWSER_AUTOMATION' && !readOnlyProbe) {
       return this.fetchWithBrowser(url, timeoutSeconds, startTime);
     }
 
-    return this.fetchWithStatic(url, timeoutSeconds, startTime, signal);
+    return this.fetchWithStatic(url, timeoutSeconds, startTime, signal, readOnlyProbe);
   }
 
   /**
@@ -85,37 +88,55 @@ export class CrawlerDriver {
     url: string,
     timeoutSeconds: number,
     startTime: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    readOnlyProbe = false
   ): Promise<FetchPageResult> {
     const controller = new AbortController();
     const timeoutMs = timeoutSeconds * 1000;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+    const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    let observedStatus = 0;
+    let contentType: string | undefined;
+    let responseBytes: number | undefined;
     try {
+      requestSignal.throwIfAborted();
       const res = await fetch(url, {
-        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+        signal: requestSignal,
         headers: PLAISIO_REQUEST_HEADERS,
-        redirect: signal ? 'error' : 'follow',
+        redirect: readOnlyProbe ? 'manual' : signal ? 'error' : 'follow',
       });
 
       const durationMs = Date.now() - startTime;
       const serverHeader = res.headers.get('server') || 'Unknown';
+      observedStatus = res.status;
+      const type = res.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+      contentType = type && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(type) ? type : undefined;
+      if (readOnlyProbe && res.status >= 300 && res.status < 400) {
+        void res.body?.cancel().catch(() => undefined);
+        return { httpStatus: res.status, contentType, serverHeader, durationMs,
+          isTerminalBlocked: false, failureClass: 'REDIRECT_REJECTED' };
+      }
 
       // Immediate terminal stop on perimeter/WAF blocks
       if (res.status === 403 || res.status === 401) {
+        if (readOnlyProbe) void res.body?.cancel().catch(() => undefined);
         return {
           httpStatus: res.status,
+          contentType,
           serverHeader,
           durationMs,
           isTerminalBlocked: true,
           failureClass: res.status === 401 ? 'HTTP_401' : 'HTTP_403',
-          error: `Access Denied by perimeter edge (${serverHeader}) with HTTP ${res.status}. Data center IP blocked or requires merchant authorization.`,
+          error: `Retail endpoint returned HTTP ${res.status}.`,
         };
       }
 
       if (!res.ok) {
+        if (readOnlyProbe) void res.body?.cancel().catch(() => undefined);
         return {
           httpStatus: res.status,
+          contentType,
           serverHeader,
           durationMs,
           isTerminalBlocked: false,
@@ -125,15 +146,14 @@ export class CrawlerDriver {
         };
       }
 
-      const type = res.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
       let html: string;
-      if (signal) {
+      if (signal || readOnlyProbe) {
         const malformed = (error: string): FetchPageResult => ({
-          httpStatus: res.status, serverHeader, durationMs: Date.now() - startTime,
+          httpStatus: res.status, contentType, responseBytes, serverHeader, durationMs: Date.now() - startTime,
           isTerminalBlocked: false, failureClass: 'MALFORMED_RESPONSE', error,
         });
         if (type && !['text/html', 'application/xhtml+xml', 'application/json'].includes(type)) {
-          await res.body?.cancel();
+          void res.body?.cancel().catch(() => undefined);
           return malformed('Unsupported retail category content type.');
         }
         const maxBytes = 4 * 1024 * 1024;
@@ -142,19 +162,26 @@ export class CrawlerDriver {
         const decoder = new TextDecoder();
         const chunks: string[] = [];
         let bytes = 0;
+        const cancelRead = () => { void reader.cancel().catch(() => undefined); };
+        requestSignal.addEventListener('abort', cancelRead, { once: true });
         try {
+          requestSignal.throwIfAborted();
           for (;;) {
             const { done, value } = await reader.read();
+            requestSignal.throwIfAborted();
             if (done) break;
             bytes += value.byteLength;
+            responseBytes = bytes;
             if (bytes > maxBytes) {
-              await reader.cancel();
+              cancelRead();
               return malformed('Retail category response exceeds the durable worker limit.');
             }
             chunks.push(decoder.decode(value, { stream: true }));
           }
+          responseBytes = bytes;
           chunks.push(decoder.decode());
         } finally {
+          requestSignal.removeEventListener('abort', cancelRead);
           reader.releaseLock();
         }
         html = chunks.join('');
@@ -163,19 +190,21 @@ export class CrawlerDriver {
       }
       return {
         html,
+        contentType,
+        responseBytes,
         httpStatus: res.status,
         serverHeader,
-        durationMs,
+        durationMs: Date.now() - startTime,
         isTerminalBlocked: false,
       };
     } catch (err: unknown) {
-      clearTimeout(timer);
-      const durationMs = Date.now() - startTime;
       const message = err instanceof Error ? err.message : String(err);
       return {
-        httpStatus: 0,
+        httpStatus: readOnlyProbe ? observedStatus : 0,
+        contentType,
+        responseBytes,
         serverHeader: 'None',
-        durationMs,
+        durationMs: Date.now() - startTime,
         isTerminalBlocked: false,
         failureClass: controller.signal.aborted || signal?.aborted ? 'TIMEOUT' : 'NETWORK',
         error: `Network/Fetch error: ${message}`,
@@ -231,7 +260,7 @@ export class CrawlerDriver {
           serverHeader,
           durationMs: Date.now() - startTime,
           isTerminalBlocked: true,
-          error: `Browser navigation returned HTTP ${httpStatus} (${serverHeader}). Perimeter access restricted.`,
+          error: `Retail endpoint returned HTTP ${httpStatus}.`,
         };
       }
 

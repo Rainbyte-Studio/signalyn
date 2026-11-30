@@ -92,7 +92,7 @@ async function evaluateAdminAuthorization(
     if (!options.allowAdminApiKey) {
       res.status(403).json({
         error:
-          'Forbidden: Permanent deletion endpoints require a verified Firebase administrator user session. API keys are not permitted.',
+          'Forbidden: This endpoint requires a verified Firebase administrator user session. API keys are not permitted.',
       });
       return;
     }
@@ -175,7 +175,7 @@ export async function requireAdminOrAuthorizedClient(
 }
 
 /**
- * Express middleware for irreversible / permanent destructive deletion endpoints.
+ * Express middleware for endpoints requiring a verified administrator user session.
  * Requires a genuine verified Firebase Admin user ID token (isOwner || admin claim || /admins/{uid}).
  * Explicitly disallows ANALYSIS_ADMIN_KEY bypasses and fails closed when identity verification is unavailable.
  */

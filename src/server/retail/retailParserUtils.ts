@@ -169,3 +169,13 @@ export function parseRetailRetryAfter(value: string | null, now = Date.now()): n
   const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
   return Number.isSafeInteger(delay) ? Math.max(0, delay) : undefined;
 }
+
+export function hasExplicitEmptyRetailListing(html: string): boolean {
+  return [...html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].some(match => {
+    try {
+      const payload = JSON.parse(match[1]);
+      return payload?.['@type'] === 'ItemList' && Array.isArray(payload.itemListElement) &&
+        payload.itemListElement.length === 0 && (payload.numberOfItems === undefined || payload.numberOfItems === 0);
+    } catch { return false; }
+  });
+}

@@ -540,3 +540,28 @@ export interface RetailScheduleConfig {
   maxProductsPerCategory: number;
   requestDelaySeconds: number;
 }
+
+export type RetailCategoryExtractionMethod = 'HTML_CARDS' | 'JSON_LD' | 'PUBLIC_STRUCTURED_STATE' | 'KOTSOVOLOS_STRUCTURED_STATE' | 'PLAISIO_STRUCTURED_LIST';
+
+export interface RetailReadOnlyDiagnostic {
+  retailerId: RetailSourceId;
+  category?: RetailCategory;
+  sourceUrl?: string;
+  authorization: 'AUTHORIZED' | 'AUTHORIZATION_REQUIRED';
+  provenance: 'READ_ONLY_HTTP_PROBE';
+  httpStatus?: number;
+  contentType?: string;
+  responseBytes?: number;
+  durationMs?: number;
+  extractionMethod?: RetailCategoryExtractionMethod;
+  schema: 'UNKNOWN' | 'SUPPORTED' | 'VALID_EMPTY' | 'MISMATCH';
+  productCount?: number;
+  priceDetected?: boolean;
+  identifierDetected?: boolean;
+  availabilityDetected?: boolean;
+  nextPageDetected?: boolean;
+  failure?: 'AUTHORIZATION_REQUIRED' | 'CONFIGURATION' | 'DISABLED' | 'ACCESS_DENIED' |
+    'RATE_LIMITED' | 'TIMEOUT' | 'CANCELLED' | 'NETWORK' | 'REDIRECT_REJECTED' |
+    'UNSUPPORTED_RESPONSE' | 'SCHEMA_MISMATCH' | 'HTTP_ERROR';
+  retryAfterMs?: number;
+}
