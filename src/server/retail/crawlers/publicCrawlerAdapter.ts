@@ -10,6 +10,7 @@ import { parseRetailRetryAfter } from '../retailParserUtils';
 import * as cheerio from 'cheerio';
 import {
   RetailSourceId,
+  RetailCategoryExtractionMethod,
   RetailCategory,
   StockStatus,
 } from '../../../types/retailPrice';
@@ -80,6 +81,7 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
   ): {
     products: ExtractedProductRecord[];
     nextPageUrl?: string;
+    extractionMethod?: RetailCategoryExtractionMethod;
     hasNextPage: boolean;
   } {
     const products: ExtractedProductRecord[] = [];
@@ -95,6 +97,7 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
           const parsedDynamic = this.parsePublicCategoryPayload(parsedJson, pageUrl, category, pageNumber, timestamp);
           return {
             products: parsedDynamic.products,
+            extractionMethod: 'PUBLIC_STRUCTURED_STATE',
             nextPageUrl: parsedDynamic.hasNextPage ? this.buildPageUrl(pageUrl, pageNumber + 1) : undefined,
             hasNextPage: parsedDynamic.hasNextPage,
           };
@@ -104,6 +107,7 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
       }
     }
 
+    let extractionMethod: RetailCategoryExtractionMethod = 'JSON_LD';
     const jsonLdProducts = extractJsonLdProducts(html);
 
     for (const jsonLd of jsonLdProducts) {
@@ -189,6 +193,7 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
 
     // HTML fallback
     if (products.length === 0) {
+      extractionMethod = 'HTML_CARDS';
       const cardProducts = this.extractFromHtmlCards(pageUrl, html, category, pageNumber, timestamp);
       cardProducts.forEach((p) => {
         if (!seenSkus.has(p.retailerSku)) {
@@ -202,6 +207,7 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
 
     return {
       products,
+      extractionMethod: products.length ? extractionMethod : undefined,
       nextPageUrl,
       hasNextPage,
     };

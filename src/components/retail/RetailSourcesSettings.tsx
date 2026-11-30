@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Store,
   CheckCircle2,
@@ -36,6 +36,7 @@ import {
   RetailCategory,
   RetailCategoryEndpointConfig,
   RetailSourceDiagnosticResult,
+  RetailReadOnlyDiagnostic,
   RetailDiscoveryJob,
   RetailScheduleConfig,
   DiscoveredProductItem,
@@ -44,6 +45,7 @@ import { getAuthorizedApiHeaders } from '../../services/apiSessionClient';
 import { useApp } from '../../context/AppContext';
 import {
   resolveRetailerOperationalStatus,
+  getRetailObservationFreshness,
   resolveRetailSourceDiscoveredCount,
   resolveRetailerEffectiveExtractionStrategy,
   classifyRetailerHistoricalNotes,
@@ -58,6 +60,10 @@ const CATEGORY_LABELS: Record<RetailCategory, { name: string; tag: string; isRef
 
 const ORDERED_CATEGORIES: RetailCategory[] = ['WEARABLES', 'SMARTPHONES', 'AUDIO', 'TABLETS'];
 
+function formatDetection(value?: boolean): string {
+  return value === undefined ? 'unknown' : value ? 'detected' : 'not detected';
+}
+
 export const RetailSourcesSettings: React.FC = () => {
   const { canManage, notify } = useApp();
 
@@ -66,7 +72,12 @@ export const RetailSourcesSettings: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
-  const [testingCategory, setTestingCategory] = useState<RetailCategory | null>(null);
+  const [readOnlyCategory, setReadOnlyCategory] = useState<RetailCategory | null>(null);
+  const [readOnlyDiagnostic, setReadOnlyDiagnostic] = useState<RetailReadOnlyDiagnostic | null>(null);
+  const [readOnlyError, setReadOnlyError] = useState<string | null>(null);
+  const [isReadOnlyTesting, setIsReadOnlyTesting] = useState(false);
+  const probeController = useRef<AbortController | null>(null);
+  useEffect(() => () => probeController.current?.abort(), []);
   const [activeDiagnostic, setActiveDiagnostic] = useState<RetailSourceDiagnosticResult | null>(null);
   const [isRawDetailsOpen, setIsRawDetailsOpen] = useState(false);
 
@@ -161,6 +172,11 @@ export const RetailSourcesSettings: React.FC = () => {
 
   // Handle retailer tab change
   const handleSelectRetailer = (id: RetailSourceId) => {
+    probeController.current?.abort();
+    probeController.current = null;
+    setIsReadOnlyTesting(false);
+    setReadOnlyDiagnostic(null);
+    setReadOnlyError(null);
     setSelectedRetailerId(id);
     const src = sources.find((s) => s.id === id);
     if (src?.lastDiagnostic) {
@@ -321,27 +337,42 @@ export const RetailSourcesSettings: React.FC = () => {
     }
   };
 
-  // Run bounded connectivity diagnostic
+  const handleReadOnlyTest = async (category?: RetailCategory) => {
+    if (!canManage || probeController.current) return;
+    const controller = new AbortController();
+    probeController.current = controller;
+    setReadOnlyDiagnostic(null);
+    setReadOnlyError(null);
+    setReadOnlyCategory(category ?? null);
+    setIsReadOnlyTesting(true);
+    try {
+      const response = await authorizedFetch(`/api/retail/sources/${selectedRetailerId}/read-only-test`, {
+        method: 'POST', signal: controller.signal, body: JSON.stringify({ category }),
+      });
+      if (!response.ok) throw new Error('Read-only connection test failed.');
+      const data = await response.json();
+      if (!data.success || !data.diagnostic) throw new Error('Diagnostic evidence unavailable.');
+      if (probeController.current === controller) setReadOnlyDiagnostic(data.diagnostic);
+    } catch {
+      if (probeController.current === controller) {
+        setReadOnlyError(controller.signal.aborted ? 'Connection test cancelled.' : 'Read-only connection test failed.');
+      }
+    } finally {
+      if (probeController.current === controller) {
+        probeController.current = null;
+        setIsReadOnlyTesting(false);
+      }
+    }
+  };
+
+  // Run the separate operational probe, which updates source status.
   const handleTestConnection = async (category?: RetailCategory) => {
     if (!canManage) return;
-
-    if (category) {
-      setTestingCategory(category);
-    } else {
-      setIsTesting(true);
-    }
-
+    setIsTesting(true);
     try {
-      const bodyPayload: any = {};
-      if (category) {
-        bodyPayload.category = category;
-        const currentUrl = currentSource?.categoryEndpoints?.[category]?.url;
-        if (currentUrl) bodyPayload.customUrl = currentUrl;
-      }
-
       const res = await authorizedFetch(`/api/retail/sources/${selectedRetailerId}/test`, {
         method: 'POST',
-        body: JSON.stringify(bodyPayload),
+        body: JSON.stringify({ category, customUrl: category ? currentSource?.categoryEndpoints?.[category]?.url : undefined }),
       });
 
       const data = await res.json();
@@ -370,14 +401,14 @@ export const RetailSourcesSettings: React.FC = () => {
       } else if (valStatus === 'ACCESS_BLOCKED') {
         notify(
           'warning',
-          'Perimeter Access Blocked (ACCESS_BLOCKED)',
-          `${currentSource?.name} returned HTTP ${diag.httpStatus || 403}. Perimeter Edge WAF blocked datacenter IP.`
+          'Access denied',
+          diag.httpStatus ? 'Retailer returned HTTP ' + diag.httpStatus : 'Retailer refused the request.'
         );
       } else if (valStatus === 'INVALID_CATEGORY') {
         notify(
           'warning',
           'Invalid Category Page (INVALID_CATEGORY)',
-          diag.validationEvidence || diag.diagnosticDetails || `URL did not resolve to a valid product listing for ${category || currentSource?.name}.`
+          diag.validationEvidence || diag.diagnosticDetails || `URL did not resolve to a valid product listing for ${currentSource?.name}.`
         );
       } else {
         notify(
@@ -391,7 +422,6 @@ export const RetailSourcesSettings: React.FC = () => {
       notify('warning', 'Diagnostic Error', err instanceof Error ? err.message : 'Error running connectivity diagnostic');
     } finally {
       setIsTesting(false);
-      setTestingCategory(null);
     }
   };
 
@@ -446,7 +476,7 @@ export const RetailSourcesSettings: React.FC = () => {
         notify(
           'warning',
           'Perimeter Access Blocked',
-          job.errorSummary || 'Perimeter WAF blocked automated collection for this retailer.'
+          job.errorSummary || 'The retailer refused the collection request.'
         );
       } else {
         notify(
@@ -650,8 +680,12 @@ export const RetailSourcesSettings: React.FC = () => {
                   <dd>{currentSource.lastCheckedAt ? new Date(currentSource.lastCheckedAt).toLocaleString() : 'Unknown'}</dd></div>
                 <div><dt className="text-slate-400">Last collection attempt</dt>
                   <dd>{currentSource.lastCollectionAttemptAt ? new Date(currentSource.lastCollectionAttemptAt).toLocaleString() : 'Unknown'}</dd></div>
+                <div><dt className="text-slate-400">Last successful collection</dt>
+                  <dd>{currentSource.lastSuccessfulCollectionAt ? new Date(currentSource.lastSuccessfulCollectionAt).toLocaleString() : 'Unknown'}</dd></div>
                 <div><dt className="text-slate-400">Last committed observation</dt>
                   <dd>{currentSource.lastCommittedObservationAt ? new Date(currentSource.lastCommittedObservationAt).toLocaleString() : 'Unknown'}</dd></div>
+                <div><dt className="text-slate-400">Committed price freshness</dt>
+                  <dd>{getRetailObservationFreshness(currentSource.lastCommittedObservationAt).toLowerCase()}</dd></div>
               </dl>
               {/* Domain & Website */}
               <div className="space-y-1.5">
@@ -810,7 +844,7 @@ export const RetailSourcesSettings: React.FC = () => {
                 };
 
                 const urlError = getUrlError(cat);
-                const isTestingThis = testingCategory === cat;
+                const isTestingThis = isReadOnlyTesting && readOnlyCategory === cat;
 
                 const valStatus =
                   config.validationStatus ||
@@ -938,8 +972,8 @@ export const RetailSourcesSettings: React.FC = () => {
                       {canManage && (
                         <button
                           type="button"
-                          disabled={isTestingThis || !config.enabled}
-                          onClick={() => handleTestConnection(cat)}
+                          disabled={isReadOnlyTesting || isTesting || !config.enabled}
+                          onClick={() => handleReadOnlyTest(cat)}
                           className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-medium flex items-center gap-1.5 shadow-xs transition disabled:opacity-50 disabled:cursor-not-allowed"
                           title="Run single read-only probe and verify category products"
                         >
@@ -948,10 +982,17 @@ export const RetailSourcesSettings: React.FC = () => {
                           ) : (
                             <Play className="w-3.5 h-3.5 fill-current" />
                           )}
-                          <span>Probe</span>
+                          <span>Read-only probe</span>
                         </button>
                       )}
                     </div>
+
+                    {canManage && (
+                      <button type="button" className="mt-2 text-left text-xs underline disabled:opacity-60"
+                        disabled={isTesting || isReadOnlyTesting || !config.enabled} onClick={() => handleTestConnection(cat)}>
+                        Probe category and update source status
+                      </button>
+                    )}
 
                     {/* Final Resolved URL, Extraction Strategy, Pages Processed, Errors & Validation Evidence Metadata */}
                     <div className="mt-2 pt-2 border-t border-slate-900/80 flex flex-col gap-1.5 text-[11px] font-mono">
@@ -1316,22 +1357,50 @@ export const RetailSourcesSettings: React.FC = () => {
             {canManage && (
               <button
                 type="button"
-                disabled={isTesting || !currentSource.enabled}
-                onClick={() => handleTestConnection()}
+                disabled={isTesting || isReadOnlyTesting || !currentSource.enabled}
+                onClick={() => handleReadOnlyTest()}
                 className="w-full py-2 px-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold shadow-xs flex items-center justify-center gap-2 transition disabled:opacity-60"
               >
-                {isTesting ? (
+                {isReadOnlyTesting ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Executing Diagnostic Probe...</span>
+                    <span>Testing connection…</span>
                   </>
                 ) : (
                   <>
                     <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>Test {currentSource.name} Connectivity</span>
+                    <span>Test {currentSource.name} connection (read-only)</span>
                   </>
                 )}
               </button>
+            )}
+
+            {canManage && (
+              <div className="flex flex-wrap gap-3 text-xs">
+                {isReadOnlyTesting && <button type="button" onClick={() => probeController.current?.abort()}>Cancel test</button>}
+                <button type="button" className="underline disabled:opacity-60" disabled={isTesting || isReadOnlyTesting || !currentSource.enabled}
+                  onClick={() => handleTestConnection()}>
+                  {isTesting ? 'Updating source status…' : 'Run operational probe and update source status'}
+                </button>
+              </div>
+            )}
+            {readOnlyError && <p role="alert" className="text-xs text-rose-400">{readOnlyError}</p>}
+            {readOnlyDiagnostic && (
+              <div role="status" className="space-y-2 break-words rounded-lg border border-slate-800 p-3 text-xs">
+                <p className="font-semibold">Read-only diagnostic</p>
+                <p>Access authorization: {readOnlyDiagnostic.authorization === 'AUTHORIZED' ? 'Recorded' : 'Required'}</p>
+                {readOnlyDiagnostic.failure === 'AUTHORIZATION_REQUIRED' && <p>Record retailer permission and execution approval before testing this saved URL.</p>}
+                {readOnlyDiagnostic.failure !== 'AUTHORIZATION_REQUIRED' && readOnlyDiagnostic.failure &&
+                  <p>Outcome: {readOnlyDiagnostic.failure.replaceAll('_', ' ').toLowerCase()}</p>}
+                {readOnlyDiagnostic.sourceUrl && <p>{readOnlyDiagnostic.sourceUrl}</p>}
+                <p>HTTP {readOnlyDiagnostic.httpStatus ?? 'unknown'} · {readOnlyDiagnostic.contentType ?? 'Unknown content type'}</p>
+                <p>{readOnlyDiagnostic.responseBytes ?? 'Unknown'} bytes · {readOnlyDiagnostic.durationMs ?? 'Unknown'} ms</p>
+                <p>Schema: {readOnlyDiagnostic.schema.replaceAll('_', ' ').toLowerCase()} · Products: {readOnlyDiagnostic.productCount ?? 'unknown'}</p>
+                {readOnlyDiagnostic.extractionMethod && <p>Extraction: {readOnlyDiagnostic.extractionMethod.replaceAll('_', ' ').toLowerCase()}</p>}
+                <p>Price: {formatDetection(readOnlyDiagnostic.priceDetected)} · Identifier: {formatDetection(readOnlyDiagnostic.identifierDetected)} · Availability: {formatDetection(readOnlyDiagnostic.availabilityDetected)}</p>
+                {readOnlyDiagnostic.retryAfterMs !== undefined && <p>Retry after {Math.ceil(readOnlyDiagnostic.retryAfterMs / 1000)} seconds.</p>}
+                <p>This test does not update source status or price freshness.</p>
+              </div>
             )}
 
             {activeDiagnostic && (

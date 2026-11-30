@@ -8,6 +8,7 @@ import type { RetailDiscoveryCursor } from '../../../types/retailPrice';
 import {
   RetailSourceId,
   RetailCategory,
+  RetailCategoryExtractionMethod,
   StockStatus,
   MatchConfidenceLevel,
   RetailCrawlerStrategy,
@@ -104,6 +105,7 @@ export interface RetailerCrawlerAdapter {
   ): {
     products: ExtractedProductRecord[];
     nextPageUrl?: string;
+    extractionMethod?: RetailCategoryExtractionMethod;
     hasNextPage: boolean;
   };
   extractDynamicFromPage?(

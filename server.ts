@@ -156,6 +156,7 @@ import {
   updateRetailSourceConfig,
   resetRetailSourceDefaults,
   testRetailSourceConnection,
+  diagnoseRetailSourceReadOnly,
 } from './src/server/retail/retailSourceService';
 import {
   createDiscoveryJob,
@@ -1666,6 +1667,29 @@ async function startServer() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to reset retail source defaults.';
       res.status(err instanceof RetailCollectionError ? err.statusCode : 400).json({ success: false, error: msg });
+    }
+  });
+
+  app.post('/api/retail/sources/:id/read-only-test', requireStrictAdminUser, async (req, res) => {
+    const retailerId = req.params.id as RetailSourceId;
+    const category = req.body?.category as RetailCategory | undefined;
+    if (!['public-gr', 'kotsovolos-gr', 'plaisio-gr'].includes(retailerId) ||
+        (category !== undefined && !['AUDIO', 'SMARTPHONES', 'TABLETS', 'WEARABLES'].includes(category)) ||
+        Object.keys(req.body ?? {}).some(key => key !== 'category')) {
+      return res.status(400).json({ success: false, error: 'Select a configured retailer and category.' });
+    }
+    const cancellation = new AbortController();
+    const cancel = () => cancellation.abort();
+    res.once('close', cancel);
+    try {
+      const source = await getRetailSourceConfig(retailerId);
+      if (!source) return res.status(404).json({ success: false, error: 'Retailer configuration unavailable.' });
+      const diagnostic = await diagnoseRetailSourceReadOnly(source, category, cancellation.signal);
+      if (!res.destroyed) res.json({ success: true, diagnostic });
+    } catch {
+      if (!res.destroyed) res.status(500).json({ success: false, error: 'Read-only connection test failed.' });
+    } finally {
+      res.off('close', cancel);
     }
   });
 
