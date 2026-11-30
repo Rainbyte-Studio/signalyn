@@ -167,3 +167,5 @@ The release workflow runs suites serially on one emulator. Explicit competing
 worker and concurrent transaction assertions remain active inside the suites.
 This evidence establishes a shared emulator lock failure. It does not measure
 production Firestore contention.
+
+Phase 6 retains the durable worker and records provider access and fixture results in [Authorized retail source integration assessment](RETAIL_SOURCE_INTEGRATIONS.md).

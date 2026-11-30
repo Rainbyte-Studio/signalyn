@@ -1,3 +1,4 @@
+import { parseRetailRetryAfter } from '../retailParserUtils';
 /**
  * Signalyn Retail Price Intelligence - Public.gr Crawler Adapter (Phase P1.0)
  * 
@@ -224,6 +225,8 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
     hasNextPage: boolean;
     extractionStrategy: string;
     totalCount?: number;
+    httpStatus?: number;
+    retryAfterMs?: number;
     errors?: string[];
   }> {
     const errors: string[] = [];
@@ -254,13 +257,12 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
           Referer: pageUrl,
         },
       });
-      clearTimeout(timer);
-
       if (response.status === 403 || response.status === 401) {
         return {
           products: [],
           hasNextPage: false,
           extractionStrategy: 'ANGULAR_DYNAMIC_CATEGORY_STATE',
+          httpStatus: response.status, retryAfterMs: parseRetailRetryAfter(response.headers.get('retry-after')),
           errors: [`Public category state endpoint returned HTTP ${response.status} (Access Blocked).`],
         };
       }
@@ -270,6 +272,7 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
           products: [],
           hasNextPage: false,
           extractionStrategy: 'ANGULAR_DYNAMIC_CATEGORY_STATE',
+          httpStatus: response.status, retryAfterMs: parseRetailRetryAfter(response.headers.get('retry-after')),
           errors: [`Public category state endpoint returned HTTP ${response.status}.`],
         };
       }
@@ -283,7 +286,13 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
         .map((item) => String(item?.id || item?.sku?.id || '').trim())
         .filter((id) => id.length > 0);
 
-      const availabilityMap = await this.fetchPublicStockRules(skuIds, pageUrl);
+      const stock = await this.fetchPublicStockRules(skuIds, pageUrl);
+      if (stock.httpStatus === 401 || stock.httpStatus === 403 || stock.httpStatus === 429) {
+        return { products: [], hasNextPage: false, extractionStrategy: 'ANGULAR_DYNAMIC_CATEGORY_STATE',
+          httpStatus: stock.httpStatus, retryAfterMs: stock.retryAfterMs,
+          errors: ['Public stock enrichment denied access or requested backoff.'] };
+      }
+      const availabilityMap = stock.map;
       const parsed = this.parsePublicCategoryPayload(payload, pageUrl, category, pageNumber, timestamp, availabilityMap);
 
       return {
@@ -295,7 +304,6 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
         errors: errors.length > 0 ? errors : undefined,
       };
     } catch (err: unknown) {
-      clearTimeout(timer);
       const msg = err instanceof Error ? err.message : String(err);
       return {
         products: [],
@@ -303,15 +311,15 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
         extractionStrategy: 'ANGULAR_DYNAMIC_CATEGORY_STATE',
         errors: [`Public dynamic category extraction error: ${msg}`],
       };
-    }
+    } finally { clearTimeout(timer); }
   }
 
   private async fetchPublicStockRules(
     skuIds: string[],
     refererUrl: string
-  ): Promise<Map<string, { isAvailable: boolean; stockStatus: StockStatus }>> {
+  ): Promise<{ map: Map<string, { isAvailable: boolean; stockStatus: StockStatus }>; httpStatus?: number; retryAfterMs?: number }> {
     const map = new Map<string, { isAvailable: boolean; stockStatus: StockStatus }>();
-    if (skuIds.length === 0) return map;
+    if (skuIds.length === 0) return { map };
 
     const queryParams = skuIds.slice(0, 24).map((id) => `skuId=${encodeURIComponent(id)}`).join('&');
     const stockUrl = `${PUBLIC_BASE_URL}/public/v1/mm/stockRules?${queryParams}`;
@@ -328,8 +336,7 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
           Referer: refererUrl,
         },
       });
-      clearTimeout(timer);
-      if (!res.ok) return map;
+      if (!res.ok) return { map, httpStatus: res.status, retryAfterMs: parseRetailRetryAfter(res.headers.get('retry-after')) };
 
       const data = (await res.json()) as { rules?: Array<Record<string, any>> };
       if (Array.isArray(data.rules)) {
@@ -347,10 +354,10 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
         }
       }
     } catch {
-      clearTimeout(timer);
-    }
+      return { map };
+    } finally { clearTimeout(timer); }
 
-    return map;
+    return { map };
   }
 
   private parsePublicCategoryPayload(
@@ -406,13 +413,15 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
         : `${PUBLIC_BASE_URL}/product/${sku}`;
 
       const stockOverride = availabilityMap?.get(sku);
-      const fallbackInStock = Number(skuObj?.quantity ?? 1) > 0;
+      const quantity = skuObj?.quantity;
+      const hasQuantity = typeof quantity === 'number' && Number.isFinite(quantity) && quantity >= 0;
+      const fallbackInStock = hasQuantity && quantity > 0;
       const isAvailable = stockOverride ? stockOverride.isAvailable : fallbackInStock;
       const stockStatus: StockStatus = stockOverride
         ? stockOverride.stockStatus
         : fallbackInStock
         ? 'IN_STOCK'
-        : 'OUT_OF_STOCK';
+        : hasQuantity ? 'OUT_OF_STOCK' : 'UNKNOWN';
 
       const thumb =
         skuObj?.thumbnail ||
@@ -508,8 +517,8 @@ export class PublicCrawlerAdapter implements RetailerCrawlerAdapter {
         priceCents,
         referencePriceCents,
         currency: 'EUR',
-        isAvailable: true,
-        stockStatus: 'IN_STOCK',
+        isAvailable: false,
+        stockStatus: 'UNKNOWN',
         imageUrl: img,
         extractedAt: timestamp,
         isLiveVerified: true,

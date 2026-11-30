@@ -98,7 +98,7 @@ export const DEFAULT_CATEGORY_URLS: Record<RetailSourceId, Record<RetailCategory
   'public-gr': {
     SMARTPHONES: 'https://www.public.gr/cat/tilefonia/kinita-smartphones',
     WEARABLES: 'https://www.public.gr/cat/tilefonia/wearables/smartwatches',
-    AUDIO: 'https://www.public.gr/cat/aksesoyar/tablet/bluetooth',
+    AUDIO: 'https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis',
     TABLETS: 'https://www.public.gr/cat/tablets/syskeyes-tablet',
   },
   'kotsovolos-gr': {
@@ -116,7 +116,7 @@ export const DEFAULT_CATEGORY_URLS: Record<RetailSourceId, Record<RetailCategory
 export const DEPRECATED_BROKEN_CATEGORY_URLS: Partial<Record<RetailSourceId, Partial<Record<RetailCategory, string[]>>>> = {
   'public-gr': {
     AUDIO: [
-      'https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis',
+      'https://www.public.gr/cat/aksesoyar/tablet/bluetooth',
       'https://www.public.gr/cat/ixos-kai-eikona/akoustika',
     ],
     TABLETS: ['https://www.public.gr/cat/tilefonia/tablets-kai-aksesoyar/tablets'],

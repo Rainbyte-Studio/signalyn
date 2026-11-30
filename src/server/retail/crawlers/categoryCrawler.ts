@@ -157,6 +157,16 @@ export class CategoryCrawler {
             timeoutSec
           );
 
+          if (dynamicResult.httpStatus === 401 || dynamicResult.httpStatus === 403 || dynamicResult.httpStatus === 429) {
+            httpStatus = dynamicResult.httpStatus;
+            retryAfterMs = dynamicResult.retryAfterMs;
+            failureClass = httpStatus === 429 ? 'RATE_LIMITED' : httpStatus === 401 ? 'HTTP_401' : 'HTTP_403';
+            if (httpStatus !== 429) status = 'ACCESS_BLOCKED';
+            failedPages++;
+            errors.push(...(dynamicResult.errors ?? ['Retail dynamic extraction stopped.']));
+            break; // A provider refusal or rate limit cannot trigger another extraction method.
+          }
+
           if (dynamicResult.products.length > 0) {
             extraction = {
               products: dynamicResult.products,

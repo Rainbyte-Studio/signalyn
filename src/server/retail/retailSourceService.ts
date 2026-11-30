@@ -194,7 +194,7 @@ export async function initializeRetailSources(): Promise<void> {
       }
 
       // Check if stored URL is one of the 6 deprecated broken default URLs from P1.0
-      if (isDeprecatedBrokenCategoryUrl(id, cat, storedEp.url)) {
+      if (!storedEp.isManuallyConfigured && isDeprecatedBrokenCategoryUrl(id, cat, storedEp.url)) {
         mergedCategories[cat] = {
           ...defEp,
           enabled: storedEp.enabled !== undefined ? storedEp.enabled : true,

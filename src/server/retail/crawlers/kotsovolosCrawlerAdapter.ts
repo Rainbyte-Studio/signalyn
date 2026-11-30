@@ -1,3 +1,4 @@
+import { parseRetailRetryAfter } from '../retailParserUtils';
 /**
  * Signalyn Retail Price Intelligence - Kotsovolos.gr Crawler Adapter (Phase P1.0)
  * 
@@ -271,6 +272,8 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
     hasNextPage: boolean;
     extractionStrategy: string;
     totalCount?: number;
+    httpStatus?: number;
+    retryAfterMs?: number;
     errors?: string[];
   }> {
     const meta = extractKotsovolosNextDataMetadata(html);
@@ -320,13 +323,12 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
           Referer: pageUrl,
         },
       });
-      clearTimeout(timer);
-
       if (response.status === 403 || response.status === 401) {
         return {
           products: [],
           hasNextPage: false,
           extractionStrategy: 'NEXTJS_DYNAMIC_PLP_STATE',
+          httpStatus: response.status, retryAfterMs: parseRetailRetryAfter(response.headers.get('retry-after')),
           errors: [`Kotsovolos PLP endpoint returned HTTP ${response.status} (Access Blocked).`],
         };
       }
@@ -336,6 +338,7 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
           products: [],
           hasNextPage: false,
           extractionStrategy: 'NEXTJS_DYNAMIC_PLP_STATE',
+          httpStatus: response.status, retryAfterMs: parseRetailRetryAfter(response.headers.get('retry-after')),
           errors: [`Kotsovolos PLP endpoint returned HTTP ${response.status}.`],
         };
       }
@@ -352,7 +355,6 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
         totalCount: parsed.totalCount,
       };
     } catch (err: unknown) {
-      clearTimeout(timer);
       const msg = err instanceof Error ? err.message : String(err);
       return {
         products: [],
@@ -360,7 +362,7 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
         extractionStrategy: 'NEXTJS_DYNAMIC_PLP_STATE',
         errors: [`Kotsovolos dynamic PLP extraction error: ${msg}`],
       };
-    }
+    } finally { clearTimeout(timer); }
   }
 
   private parseKotsovolosPlpPayload(
@@ -413,7 +415,7 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
         : `${KOTSOVOLOS_BASE_URL}/products/${sku}`;
 
       const isBuyable = entry?.buyable === 'true' || entry?.buyable === true;
-      const stockStatus: StockStatus = isBuyable ? 'IN_STOCK' : 'OUT_OF_STOCK';
+      const stockStatus: StockStatus = isBuyable ? 'IN_STOCK' : entry?.buyable === false || entry?.buyable === 'false' ? 'OUT_OF_STOCK' : 'UNKNOWN';
 
       const thumb = String(entry?.thumbnail || '').trim();
       const imageUrl = thumb
@@ -507,8 +509,8 @@ export class KotsovolosCrawlerAdapter implements RetailerCrawlerAdapter {
         priceCents,
         referencePriceCents,
         currency: 'EUR',
-        isAvailable: true,
-        stockStatus: 'IN_STOCK',
+        isAvailable: false,
+        stockStatus: 'UNKNOWN',
         imageUrl: img,
         extractedAt: timestamp,
         isLiveVerified: true,

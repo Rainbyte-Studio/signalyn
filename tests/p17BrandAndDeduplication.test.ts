@@ -109,8 +109,13 @@ async function runP17Tests() {
   assert.strictEqual(extractColorAttribute('JBL Tune 520BT Black'), 'black');
   assert.strictEqual(extractColorAttribute('JBL Tune 520BT Blue'), 'blue');
 
+  const duplicateEvidence = {
+    ean: '4006381333931', storage: 'N/A', ram: 'N/A', color: 'White', connectivity: 'Bluetooth',
+    regionalEdition: 'EU', hardwareRevision: 'fixture-a', bundle: 'STANDALONE', condition: 'NEW',
+  } as const;
   const productsToAudit: RetailProduct[] = [
     {
+      ...duplicateEvidence,
       id: 'prod-apple-airpods-4-active-noise-cancellation',
       name: 'Apple AirPods 4 Active Noise Cancellation',
       brand: 'Apple',
@@ -121,6 +126,7 @@ async function runP17Tests() {
       updatedAt: '2026-10-26T00:00:00Z',
     },
     {
+      ...duplicateEvidence,
       id: 'prod-apple-airpods-4-with-active-noise-cancellation',
       name: 'Apple Airpods 4 with Active Noise Cancellation',
       brand: 'Apple',
@@ -236,11 +242,11 @@ async function runP17Tests() {
 
   // Test 6: Public AUDIO Default URL & Taxonomy Classification
   console.log('\nTest 6: Public AUDIO Default URL & Taxonomy Classification');
-  const expectedAudioUrl = 'https://www.public.gr/cat/aksesoyar/tablet/bluetooth';
+  const expectedAudioUrl = 'https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis';
   assert.strictEqual(
     DEFAULT_CATEGORY_URLS['public-gr']['AUDIO'],
     expectedAudioUrl,
-    'Default Public AUDIO URL must be https://www.public.gr/cat/aksesoyar/tablet/bluetooth'
+    'Default Public AUDIO URL must be https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis'
   );
 
   const audioItem = classifyProductTaxonomy('Apple AirPods Pro 2 Wireless Bluetooth Earbuds', 'AUDIO');
