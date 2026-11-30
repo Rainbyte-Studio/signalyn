@@ -57,12 +57,12 @@ test('distinguishes disabled, pending approval, denial, rate limits, unsupported
   assert.equal(parse({ offers: [listing, listing] }, context).status, 'MALFORMED');
 });
 
-test('Public AUDIO uses the documented headphones path and retains both historical invalid defaults', () => {
+test('Public AUDIO uses the owner-approved URL and leaves saved AUDIO URLs alone', () => {
   const audio = DEFAULT_CATEGORY_URLS['public-gr'].AUDIO;
-  assert.equal(audio, 'https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis');
+  assert.equal(audio, 'https://www.public.gr/cat/aksesoyar/tablet/bluetooth');
   assert.equal(isDeprecatedBrokenCategoryUrl('public-gr', 'AUDIO', audio), false);
-  assert.equal(isDeprecatedBrokenCategoryUrl('public-gr', 'AUDIO', 'https://www.public.gr/cat/aksesoyar/tablet/bluetooth'), true);
-  assert.equal(isDeprecatedBrokenCategoryUrl('public-gr', 'AUDIO', 'https://www.public.gr/cat/ixos-kai-eikona/akoustika'), true);
+  assert.equal(isDeprecatedBrokenCategoryUrl('public-gr', 'AUDIO', 'https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis'), false);
+  assert.equal(isDeprecatedBrokenCategoryUrl('public-gr', 'AUDIO', 'https://www.public.gr/cat/ixos-kai-eikona/akoustika'), false);
 });
 
 test('a mocked Public dynamic denial or rate limit stops discovery before alternate extraction', async t => {
@@ -113,4 +113,71 @@ test('mocked Angular and Next.js payloads preserve pagination and unknown stock'
   assert.equal(b.products[0].priceCents, 2900);
   assert.ok(b.hasNextPage && b.nextPageUrl);
   assert.equal(responses.length, 0);
+});
+
+test('static HTTP 429 stops before requesting another category page', async t => {
+  const fetchPage = t.mock.method(CrawlerDriver, 'fetchPage', async () => ({
+    httpStatus: 429, retryAfterMs: 9000, failureClass: 'RATE_LIMITED', isTerminalBlocked: false,
+  }));
+  const result = await CategoryCrawler.crawlCategory('public-gr', 'AUDIO', DEFAULT_CATEGORY_URLS['public-gr'].AUDIO,
+    { maxPages: 2, maxProducts: 10, requestDelaySeconds: 1, timeoutSeconds: 3, strategy: 'AUTO' });
+  assert.equal(fetchPage.mock.callCount(), 1);
+  assert.equal(result.status, 'FAILED');
+  assert.equal(result.failureClass, 'RATE_LIMITED');
+  assert.equal(result.retryAfterMs, 9000);
+});
+
+test('durable Public page checkpoints consume a structured payload without extra transport', async t => {
+  let response: () => Response;
+  t.mock.method(globalThis, 'fetch', async () => response());
+  const url = DEFAULT_CATEGORY_URLS['public-gr'].AUDIO;
+  const products = Array.from({ length: 7 }, (_, i) => ({ id: 'fixture-' + i, sku: {
+    displayName: 'Synthetic audio item ' + i, url: '/product/fixture-' + i, priceInfoDto: { salePrice: 25 },
+  }}));
+  const options = { signal: new AbortController().signal, maxPages: 2, maxProducts: 5,
+    requestDelaySeconds: 1, timeoutSeconds: 3, strategy: 'AUTO' as const,
+  };
+  response = () => Response.json({ products, totalCount: 30 });
+  const first = await CategoryCrawler.crawlCategory('public-gr', 'AUDIO', url, options);
+  assert.equal(first.products.length, 5);
+  assert.equal(first.nextCursor?.offset, 5);
+  assert.ok(first.nextCursor?.signature);
+  const resumed = await CategoryCrawler.crawlCategory('public-gr', 'AUDIO', url, { ...options, cursor: first.nextCursor });
+  assert.deepEqual(resumed.products.map(product => product.retailerSku), ['fixture-5', 'fixture-6']);
+  assert.equal(resumed.nextCursor?.page, 2);
+  const empty = '<script type="application/ld+json">{"@type":"ItemList","itemListElement":[],"numberOfItems":0}</script>';
+  response = () => new Response(empty, { headers: { 'Content-Type': 'text/html' } });
+  const changed = await CategoryCrawler.crawlCategory('public-gr', 'AUDIO', url,
+    { ...options, cursor: first.nextCursor });
+  assert.equal(changed.status, 'FAILED');
+  assert.equal(changed.failureClass, 'SCHEMA_MISMATCH');
+  const explicitlyEmpty = await CategoryCrawler.crawlCategory('public-gr', 'AUDIO', url,
+    options);
+  assert.equal(explicitlyEmpty.status, 'COMPLETED');
+  assert.equal(explicitlyEmpty.products.length, 0);
+  response = () => new Response(' '.repeat(4 * 1024 * 1024 + 1), { headers: { 'Content-Type': 'text/html' } });
+  const oversized = await CategoryCrawler.crawlCategory('public-gr', 'AUDIO', url, options);
+  assert.equal(oversized.status, 'FAILED');
+  assert.equal(oversized.failureClass, 'MALFORMED_RESPONSE');
+});
+
+test('all three category parsers forward explicit JSON-LD identity and price fields', () => {
+  const roots = { 'public-gr': 'https://www.public.gr', 'kotsovolos-gr': 'https://www.kotsovolos.gr', 'plaisio-gr': 'https://www.plaisio.gr' } as const;
+  for (const retailerId of ['public-gr', 'kotsovolos-gr', 'plaisio-gr'] as const) {
+    const productUrl = roots[retailerId] + '/product/fixture';
+    const html = '<script type="application/ld+json">' + JSON.stringify({
+      '@type': 'Product', name: 'Fixture headphones', sku: 'fixture-a', url: productUrl,
+      brand: { name: 'Fixture' }, gtin12: '036000291452', mpn: 'FIXTURE-MPN',
+      offers: { '@type': 'Offer', price: '24.95', priceCurrency: 'EUR' },
+    }) + '</script>';
+    const result = CategoryCrawler.getAdapter(retailerId).extractFromHtml(DEFAULT_CATEGORY_URLS[retailerId].AUDIO, html, 'AUDIO', 1);
+    assert.equal(result.products.length, 1, retailerId);
+    const item = result.products[0];
+    assert.equal(item.retailerSku, 'fixture-a');
+    assert.equal(item.sourceUrl, productUrl);
+    assert.equal(item.priceCents, 2495);
+    assert.equal(item.ean, '036000291452');
+    assert.equal(item.mpn, 'FIXTURE-MPN');
+    assert.equal(item.stockStatus, 'UNKNOWN');
+  }
 });

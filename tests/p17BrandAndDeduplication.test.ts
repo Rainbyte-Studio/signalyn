@@ -242,11 +242,11 @@ async function runP17Tests() {
 
   // Test 6: Public AUDIO Default URL & Taxonomy Classification
   console.log('\nTest 6: Public AUDIO Default URL & Taxonomy Classification');
-  const expectedAudioUrl = 'https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis';
+  const expectedAudioUrl = 'https://www.public.gr/cat/aksesoyar/tablet/bluetooth';
   assert.strictEqual(
     DEFAULT_CATEGORY_URLS['public-gr']['AUDIO'],
     expectedAudioUrl,
-    'Default Public AUDIO URL must be https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis'
+    'Default Public AUDIO URL must be https://www.public.gr/cat/aksesoyar/tablet/bluetooth'
   );
 
   const audioItem = classifyProductTaxonomy('Apple AirPods Pro 2 Wireless Bluetooth Earbuds', 'AUDIO');

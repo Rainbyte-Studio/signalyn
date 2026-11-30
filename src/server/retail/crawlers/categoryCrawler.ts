@@ -114,7 +114,7 @@ export class CategoryCrawler {
         if (!fetchResult.html || fetchResult.httpStatus >= 400) {
           failedPages++;
           errors.push(fetchResult.error || `Page ${pageNum} failed with status ${fetchResult.httpStatus}`);
-          if (options.signal) break; // Durable workers retry the persisted checkpoint.
+          if (options.signal || fetchResult.httpStatus === 429) break; // Preserve the checkpoint or honor the upstream backoff.
           // Try pattern-based next page if not the last page
           if (pageNum < maxPages) {
             currentUrl = adapter.buildPageUrl(startUrl, pageNum + 1);
@@ -204,7 +204,7 @@ export class CategoryCrawler {
                 payload.itemListElement.length === 0 && (payload.numberOfItems === undefined || payload.numberOfItems === 0);
             } catch { return false; }
           });
-          if (!emptyListing) {
+          if (!emptyListing || extraction.hasNextPage || (cursor?.offset ?? 0) > 0) {
             failureClass = 'SCHEMA_MISMATCH';
             failedPages++;
             errors.push('No supported listing data in the category response.');
