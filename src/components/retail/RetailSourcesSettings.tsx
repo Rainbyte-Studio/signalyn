@@ -633,6 +633,26 @@ export const RetailSourcesSettings: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <dl className="sm:col-span-2 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                <div><dt className="text-slate-400">Configured collection method</dt>
+                  <dd className="break-words">{currentSource.collectionMethod?.replaceAll('_', ' ').toLowerCase() || 'Unknown'}</dd></div>
+                <div><dt className="text-slate-400">Durable discovery capability</dt><dd>Bounded static extraction</dd></div>
+                <div><dt className="text-slate-400">Access and configuration</dt><dd>
+                  {currentSource.enabled === false ? 'Disabled'
+                    : currentSource.lastCollectionErrorClass === 'RATE_LIMITED' ? 'Rate limited'
+                    : currentSource.lastCollectionErrorClass === 'SCHEMA_MISMATCH' || currentSource.lastCollectionErrorClass === 'MALFORMED_RESPONSE' ? 'Unsupported or malformed response'
+                    : currentSource.lastCollectionErrorClass === 'CONFIGURATION' ? 'Configuration incomplete'
+                    : ['ACCESS_BLOCKED'].includes(currentSource.status) || ['HTTP_401', 'HTTP_403'].includes(currentSource.lastCollectionErrorClass ?? '') ? 'Access denied'
+                    : currentSource.authRequired ? 'Provider approval required'
+                    : 'Unknown'}
+                </dd></div>
+                <div><dt className="text-slate-400">Last connectivity probe</dt>
+                  <dd>{currentSource.lastCheckedAt ? new Date(currentSource.lastCheckedAt).toLocaleString() : 'Unknown'}</dd></div>
+                <div><dt className="text-slate-400">Last collection attempt</dt>
+                  <dd>{currentSource.lastCollectionAttemptAt ? new Date(currentSource.lastCollectionAttemptAt).toLocaleString() : 'Unknown'}</dd></div>
+                <div><dt className="text-slate-400">Last committed observation</dt>
+                  <dd>{currentSource.lastCommittedObservationAt ? new Date(currentSource.lastCommittedObservationAt).toLocaleString() : 'Unknown'}</dd></div>
+              </dl>
               {/* Domain & Website */}
               <div className="space-y-1.5">
                 <label className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider block">

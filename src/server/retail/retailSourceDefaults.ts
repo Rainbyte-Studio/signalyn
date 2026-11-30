@@ -80,7 +80,7 @@ export const RETAILER_DOMAIN_METADATA: Record<RetailSourceId, RetailerDomainMeta
  * - Public:
  *   - SMARTPHONES: https://www.public.gr/cat/tilefonia/kinita-smartphones (preserved)
  *   - WEARABLES: https://www.public.gr/cat/tilefonia/wearables/smartwatches (preserved)
- *   - AUDIO: https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis (corrected from broken /cat/ixos-kai-eikona/akoustika)
+ *   - AUDIO: https://www.public.gr/cat/aksesoyar/tablet/bluetooth (owner-approved)
  *   - TABLETS: https://www.public.gr/cat/tablets/syskeyes-tablet (corrected from broken /cat/tilefonia/tablets-kai-aksesoyar/tablets)
  * - Kotsovolos:
  *   - SMARTPHONES: https://www.kotsovolos.gr/mobile-phones-gps/mobile-phones/smartphones (corrected from broken /telephony-tablets-wearables/smartphones)
@@ -115,10 +115,6 @@ export const DEFAULT_CATEGORY_URLS: Record<RetailSourceId, Record<RetailCategory
  */
 export const DEPRECATED_BROKEN_CATEGORY_URLS: Partial<Record<RetailSourceId, Partial<Record<RetailCategory, string[]>>>> = {
   'public-gr': {
-    AUDIO: [
-      'https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis',
-      'https://www.public.gr/cat/ixos-kai-eikona/akoustika',
-    ],
     TABLETS: ['https://www.public.gr/cat/tilefonia/tablets-kai-aksesoyar/tablets'],
   },
   'kotsovolos-gr': {

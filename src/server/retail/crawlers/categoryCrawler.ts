@@ -114,7 +114,7 @@ export class CategoryCrawler {
         if (!fetchResult.html || fetchResult.httpStatus >= 400) {
           failedPages++;
           errors.push(fetchResult.error || `Page ${pageNum} failed with status ${fetchResult.httpStatus}`);
-          if (options.signal) break; // Durable workers retry the persisted checkpoint.
+          if (options.signal || fetchResult.httpStatus === 429) break; // Preserve the checkpoint or honor the upstream backoff.
           // Try pattern-based next page if not the last page
           if (pageNum < maxPages) {
             currentUrl = adapter.buildPageUrl(startUrl, pageNum + 1);
@@ -157,6 +157,16 @@ export class CategoryCrawler {
             timeoutSec
           );
 
+          if (dynamicResult.httpStatus === 401 || dynamicResult.httpStatus === 403 || dynamicResult.httpStatus === 429) {
+            httpStatus = dynamicResult.httpStatus;
+            retryAfterMs = dynamicResult.retryAfterMs;
+            failureClass = httpStatus === 429 ? 'RATE_LIMITED' : httpStatus === 401 ? 'HTTP_401' : 'HTTP_403';
+            if (httpStatus !== 429) status = 'ACCESS_BLOCKED';
+            failedPages++;
+            errors.push(...(dynamicResult.errors ?? ['Retail dynamic extraction stopped.']));
+            break; // A provider refusal or rate limit cannot trigger another extraction method.
+          }
+
           if (dynamicResult.products.length > 0) {
             extraction = {
               products: dynamicResult.products,
@@ -194,7 +204,7 @@ export class CategoryCrawler {
                 payload.itemListElement.length === 0 && (payload.numberOfItems === undefined || payload.numberOfItems === 0);
             } catch { return false; }
           });
-          if (!emptyListing) {
+          if (!emptyListing || extraction.hasNextPage || (cursor?.offset ?? 0) > 0) {
             failureClass = 'SCHEMA_MISMATCH';
             failedPages++;
             errors.push('No supported listing data in the category response.');

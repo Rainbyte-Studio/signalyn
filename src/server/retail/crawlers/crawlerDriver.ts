@@ -125,10 +125,42 @@ export class CrawlerDriver {
         };
       }
 
-      const type = res.headers.get('content-type');
-      if (signal && type && !/html|xhtml/i.test(type)) return { httpStatus: res.status, serverHeader, durationMs,
-        isTerminalBlocked: false, failureClass: 'MALFORMED_RESPONSE', error: 'Retail category response is not HTML.' };
-      const html = await res.text();
+      const type = res.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+      let html: string;
+      if (signal) {
+        const malformed = (error: string): FetchPageResult => ({
+          httpStatus: res.status, serverHeader, durationMs: Date.now() - startTime,
+          isTerminalBlocked: false, failureClass: 'MALFORMED_RESPONSE', error,
+        });
+        if (type && !['text/html', 'application/xhtml+xml', 'application/json'].includes(type)) {
+          await res.body?.cancel();
+          return malformed('Unsupported retail category content type.');
+        }
+        const maxBytes = 4 * 1024 * 1024;
+        const reader = res.body?.getReader();
+        if (!reader) return malformed('Missing retail category response body.');
+        const decoder = new TextDecoder();
+        const chunks: string[] = [];
+        let bytes = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > maxBytes) {
+              await reader.cancel();
+              return malformed('Retail category response exceeds the durable worker limit.');
+            }
+            chunks.push(decoder.decode(value, { stream: true }));
+          }
+          chunks.push(decoder.decode());
+        } finally {
+          reader.releaseLock();
+        }
+        html = chunks.join('');
+      } else {
+        html = await res.text();
+      }
       return {
         html,
         httpStatus: res.status,

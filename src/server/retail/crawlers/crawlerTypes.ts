@@ -118,6 +118,8 @@ export interface RetailerCrawlerAdapter {
     hasNextPage: boolean;
     extractionStrategy: string;
     totalCount?: number;
+    httpStatus?: number;
+    retryAfterMs?: number;
     errors?: string[];
   }>;
 }

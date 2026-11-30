@@ -77,3 +77,5 @@ backend and Rules deployment sequence. No migration or production rollout is
 authorized by these notes.
 
 Phase 5 adds durable job execution around these unchanged observation and identity contracts. See [Durable retail collection](RETAIL_COLLECTION_ENGINE.md).
+
+Phase 6.1 retains the existing matching, seller isolation, review and daily observation contracts for Public, Kotsovolos and Plaisio. Provider preview normalization remains transport-independent and outside the live write path. Additional providers, APIs and merchant feeds are deferred.

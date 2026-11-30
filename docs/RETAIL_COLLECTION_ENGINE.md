@@ -167,3 +167,7 @@ The release workflow runs suites serially on one emulator. Explicit competing
 worker and concurrent transaction assertions remain active inside the suites.
 This evidence establishes a shared emulator lock failure. It does not measure
 production Firestore contention.
+
+Phase 6 retains the durable worker and records provider access and fixture results in [Authorized retail source integration assessment](RETAIL_SOURCE_INTEGRATIONS.md).
+
+Phase 6.1 keeps Public, Kotsovolos and Plaisio as the supported scraper scope. The durable worker accepts supported structured page state from the existing response. Secondary dynamic requests and browser rendering remain standalone capabilities. A rate-limited response stops standalone pagination, and an empty listing cannot complete a partially consumed durable checkpoint.
