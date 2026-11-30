@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   linux-release:
-    if: contains(fromJSON('["fix/foundation-build-stabilization","feature/product-catalog-integrity","feature/retail-data-integrity","feature/retail-collection-engine"]'), github.event.pull_request.head.ref) && github.event.pull_request.head.repo.full_name == github.repository
+    if: contains(fromJSON('["fix/foundation-build-stabilization","feature/product-catalog-integrity","feature/retail-data-integrity","feature/retail-collection-engine","feature/retail-source-integrations"]'), github.event.pull_request.head.ref) && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -48,6 +48,7 @@ jobs:
           EOF
           node --require "$guard" --test scripts/release-context.test.mjs
           node --require "$guard" --import tsx --test \
+            tests/retailSourceIntegrationsPhase6.test.ts \
             tests/retailCollectionEnginePhase5.test.ts \
             tests/retailPriceIntelligence.test.ts \
             tests/retailDataIntegrityPhase4.test.ts \
@@ -116,7 +117,7 @@ jobs:
           ' || { docker logs "$container"; exit 1; }
 
   retail-emulator:
-    if: contains(fromJSON('["fix/foundation-build-stabilization","feature/product-catalog-integrity","feature/retail-data-integrity","feature/retail-collection-engine"]'), github.event.pull_request.head.ref) && github.event.pull_request.head.repo.full_name == github.repository
+    if: contains(fromJSON('["fix/foundation-build-stabilization","feature/product-catalog-integrity","feature/retail-data-integrity","feature/retail-collection-engine","feature/retail-source-integrations"]'), github.event.pull_request.head.ref) && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:

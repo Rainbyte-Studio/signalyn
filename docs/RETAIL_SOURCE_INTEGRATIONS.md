@@ -13,7 +13,7 @@ establish current connectivity or permission for automated access.
 
 | Retailer | Code present and exercised | Unsupported or unverified |
 | --- | --- | --- |
-| Public | Direct offer HTML, JSON-LD, category extraction, and Angular listing plus stock enrichment. Mocked dynamic price, pagination and denial were verified. JSON-LD accepts text GTIN variants and MPN. The AUDIO default was a tablet Bluetooth accessory route and the indexed headphones route was incorrectly deprecated. Fixed the default and retained the prior incorrect paths as legacy defaults. Explicit administrator category overrides remain intact. | Client-side state routes are implementation details. No authorized tenant, read entitlement, contractual usage terms, guaranteed stock or seller fields, production accessibility or rate limit was verified. |
+| Public | Direct offer HTML, JSON-LD, category extraction, and Angular listing plus stock enrichment. Mocked dynamic price, pagination and denial were verified. JSON-LD accepts text GTIN variants and MPN. Phase 6.1 restores the owner-approved AUDIO URL and preserves saved URLs. | Client-side state routes are implementation details. No authorized tenant, read entitlement, contractual usage terms, guaranteed stock or seller fields, production accessibility or rate limit was verified. |
 | Kotsovolos | Direct HTML including metadata and JSON-LD, category extraction, Next.js listing metadata and catalog payload parsing. JSON-LD accepts text GTIN variants and MPN. Mocked dynamic prices, pagination and unknown-stock semantics were verified. Existing defaults preserve four categories. | Observed client-side payloads are not documented partner APIs. Authorization, alternate schema support, production endpoints, and seller or VAT coverage remain unknown. |
 | Plaisio | Direct-offer JSON-LD/HTML, structured Pricelog discovery for smartphones, wearables, audio and tablets, and the existing bounded targeted refresh. Phase 5 tests cover origin restrictions, redirect rejection, leases, and transactional observation commits. | A browser-only category or a format outside recognized static listings requires a separately approved implementation. No authorized feed or provider account is available. |
 
@@ -25,11 +25,11 @@ also stops that path. Missing stock evidence in heuristic cards and dynamic
 payloads is unknown. The existing availability boolean remains false for
 unknown web stock, paired with the explicit UNKNOWN stock status.
 
-The corrected Public AUDIO path is corroborated by the search-indexed
-[official headphones category](https://www.public.gr/cat/ihos/akoustika/akoystika-kefalis).
-No request was sent to validate the retailer endpoint in the collection engine.
+The owner-approved Public AUDIO default is https://www.public.gr/cat/aksesoyar/tablet/bluetooth. Phase 6 briefly proposed the indexed headphones URL. The owner superseded that decision. Reachability and listing suitability are UNKNOWN.
 
-## Authorized options and recommendation
+## Historical provider research
+
+The current scope is the existing Web Scraping Engine for Public, Kotsovolos and Plaisio. Skroutz, BestPrice, DataWeave, new APIs and merchant feeds are deferred. Price extraction has no Gemini or other LLM dependency.
 
 | Option | Public evidence and direction | Requirements, gaps and recommendation |
 | --- | --- | --- |
@@ -70,3 +70,25 @@ recovery and observation integrity without treating missing rows as stability.
 Keep scheduler activation separate from a code deployment. Preserve the
 Phase 3 coordinated backend and Rules rollout, 15-minute strategic cache and
 shared revision with five attempts. Phase 7 remains unstarted.
+
+## Phase 6.1 worker compatibility and external limits
+
+The fenced worker parses a single bounded category response or offer slice using the existing crawler. It accepts HTML and JSON under the same request deadline and caps the response body at 4 MiB. Public Angular product payloads and embedded Kotsovolos Next.js listings can be parsed from the response already in hand. Shell pages that require secondary state requests still need a supported standalone extraction path. The worker does not perform those requests or start a browser. Plaisio retains Pricelog discovery and the targeted transaction path. No production access is verified.
+
+The standalone crawler stops on an HTTP 429 before advancing to another category page. A durable checkpoint with a consumed offset cannot complete against a newly empty listing. It fails schema validation so the remaining offers are not treated as collected. Existing listing fingerprints, fences, and daily observation writes retain their original authority.
+
+## Proposed Phase 6.2 connectivity checks
+
+Obtain separate authorization for scripted read access, permitted scope, retention and request limits for each retailer. Record the actual enabled category URL from the approved configuration before any request. Use the existing crawler and direct-offer adapters.
+
+| Retailer | Initial category scope | Expected formats |
+| --- | --- | --- |
+| Public | Owner-approved AUDIO at https://www.public.gr/cat/aksesoyar/tablet/bluetooth | Structured or HTML listing, Angular state where explicitly authorized |
+| Kotsovolos | Saved AUDIO override or the configured default in the source registry | Structured or HTML listing, embedded Next.js catalog data |
+| Plaisio | One saved enabled category from its source configuration | Structured HTML or authorized Pricelog response |
+
+Budget one category request per authorized retailer, with one optional same-origin product request after an eligible response. Use a 12-second request deadline and one request at a time. Keep redirects disabled for diagnostics. Stop on 401 or 403. Record 429 and Retry-After and end that run. Record schema mismatches, timeouts and explicit empty listings separately. A usable listing must supply an attributable source URL, retailer SKU, title and positive EUR price. Record identifiers and stock only where present. Retain only redacted timing, status, schema, field presence and aggregate counts for the approved retention period. No product or price writes are part of this proposed check.
+
+## Proposed Phase 6.3 limited collection pilot
+
+Use the first retailer with documented permission and successful Phase 6.2 checks. Obtain separate approval for collection and data writes. Limit the pilot to one enabled category, at most two requests and five observations, using existing durable checkpoints and Phase 4 persistence. Stop at the earlier limit and report any outstanding scope. Verify retailer, seller where required, SKU, URL, source provenance and Athens reporting day. Send ambiguous matches to the existing review queue. Read back committed observations and their run metadata from a fresh process. Compare durable counts, freshness and measured coverage against the bounded scope. Cancel using the existing job controls. Preserve prior history and retain committed pilot records with pilot provenance under the approved retention policy.
